@@ -8,10 +8,10 @@ mod direct_write;
 mod dispatcher;
 mod display;
 mod events;
-mod graphics;
 mod external_drag;
 #[cfg(test)]
 mod external_drag_tests;
+mod graphics;
 mod keyboard;
 mod modal_owner;
 mod native_cursor;

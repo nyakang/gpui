@@ -124,7 +124,6 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) validation_number: usize,
     pub(crate) main_receiver: PriorityQueueReceiver<RunnableVariant>,
     pub(crate) platform_window_handle: HWND,
-    pub(crate) parent_hwnd: Option<HWND>,
     windows_build_number: u32,
     pub(crate) modal_owner: crate::modal_owner::ModalOwner,
 }
@@ -343,7 +342,6 @@ impl WindowsWindowInner {
             main_receiver: context.main_receiver.clone(),
             platform_window_handle: context.platform_window_handle,
             system_settings: WindowsSystemSettings::new(),
-            parent_hwnd: context.parent_hwnd,
             windows_build_number: context.windows_build_number,
             modal_owner: crate::modal_owner::ModalOwner::new(context.parent_hwnd),
         }))
@@ -777,7 +775,8 @@ impl Drop for WindowsWindow {
         self.inner.state.callbacks.visibility_change.take();
         self.inner.state.callbacks.request_frame.take();
         self.inner.dialog_owner.close();
-        if !self.inner.modal_owner.is_pending() {
+        let restore_modal_owner = self.inner.modal_owner.is_pending();
+        if !restore_modal_owner {
             unsafe { ShowWindowAsync(self.inner.hwnd, SW_HIDE).ok().log_err() };
         }
         // clone this `Rc` to prevent early release of the pointer
