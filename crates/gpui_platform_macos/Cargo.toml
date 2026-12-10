@@ -15,6 +15,11 @@ workspace = true
 path = "src/gpui_platform_macos.rs"
 doctest = false
 
+# AppKit and AccessKit must be exercised on the process main thread.
+[[test]]
+name = "accessibility_lifecycle"
+harness = false
+
 [features]
 default = ["gpui/default"]
 bench-support = ["gpui/bench-support", "headless-renderer", "gpui_platform_apple/bench-support"]
