@@ -9,7 +9,24 @@ use crate::subscription::SingleSubscriberSet;
 use crate::taffy::TaffyLayoutEngine;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
-    AsyncWindowContext, AtlasKey, AtlasTextureId, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab, SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix, Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams, WindowTextSystem, WindowVisibility, point, prelude::*, px, rems, size, transparent_black, DynamicTexture, DynamicTextureId,
+    AsyncWindowContext, AtlasKey, AtlasTextureId, AtlasTile, AvailableSpace, Background,
+    BorderStyle, Bounds, BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle,
+    Decorations, DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId,
+    DynamicTexture, DynamicTextureId, Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent,
+    FontId, Global, GlobalElementId, GlyphId, GpuSpecs, Hsla, ImageId, InputHandler,
+    InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke,
+    KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite,
+    MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, PaintedPath, Path, PathHash, Pixels,
+    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
+    PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams,
+    RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
+    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size,
+    SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
+    SystemWindowTab, SystemWindowTabController, TabStopMap, Task, TextInputConfiguration,
+    TextInputStateChange, TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState,
+    TransformationMatrix, Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams,
+    WindowTextSystem, WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
 };
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
@@ -4328,7 +4345,9 @@ impl Window {
                 self.sprite_atlas.remove_where(&mut |key| match key {
                     AtlasKey::Glyph(params) => params.scale_factor != scale_factor,
                     AtlasKey::Svg(_) => true,
-                    AtlasKey::Image(_) => false,
+                    AtlasKey::Image(_)
+                    | AtlasKey::DynamicTexture(_)
+                    | AtlasKey::VideoTexture(_) => false,
                 });
                 self.sprite_atlas.take_glyphs_invalidated();
                 self.glyph_cache.clear();
@@ -9624,7 +9643,18 @@ mod tests {
 
     use crate::executor::TaskExt as _;
     use crate::{
-    AnyWindowHandle, AppContext as _, AtlasKey, BackGestureEvent, BackGesturePhase, Bounds, ContentMask, Context, Corners, CursorStyle, DevicePixels, DispatchPhase, DragMoveEvent, Empty, Entity, ExternalDragPayload, ExternalPaths, FileDragPaths, FileDropEvent, FocusHandle, FontId, GlyphId, InputEvent as _, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformAtlas as _, PlatformInput, Point, Render, RenderGlyphParams, RenderImage, RenderSvgParams, RequestFrameOptions, ScaledPixels, SharedString, StatefulInteractiveElement as _, Styled, TestAppContext, ThermalState, TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle, Window, WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::FluentBuilder as _, px, size, PointerCancelEvent, PointerCancelReason, VisualTestContext, WindowControlArea,
+        AnyWindowHandle, AppContext as _, AtlasKey, BackGestureEvent, BackGesturePhase, Bounds,
+        ContentMask, Context, Corners, CursorStyle, DevicePixels, DispatchPhase, DragMoveEvent,
+        Empty, Entity, ExternalDragPayload, ExternalPaths, FileDragPaths, FileDropEvent,
+        FocusHandle, FontId, GlyphId, InputEvent as _, InteractiveElement as _, IntoElement,
+        KeyDownEvent, Keystroke, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+        MouseUpEvent, ParentElement, Pixels, PlatformAtlas as _, PlatformInput, Point,
+        PointerCancelEvent, PointerCancelReason, Render, RenderGlyphParams, RenderImage,
+        RenderSvgParams, RequestFrameOptions, ScaledPixels, SharedString,
+        StatefulInteractiveElement as _, Styled, TestAppContext, ThermalState, TouchDragEvent,
+        TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle, VisualTestContext, Window,
+        WindowAppearance, WindowBounds, WindowControlArea, WindowOptions, canvas, div, hsla, point,
+        px, size,
     };
 
     #[gpui::test]
@@ -10619,6 +10649,16 @@ mod tests {
             ) -> Result<Option<AtlasTile>> {
                 self.lookup_calls.fetch_add(1, Ordering::SeqCst);
                 self.inner.get_or_insert_with(key, build)
+            }
+
+            fn update(
+                &self,
+                key: &AtlasKey,
+                bounds: crate::Bounds<DevicePixels>,
+                bytes: &[u8],
+                bytes_per_row: u32,
+            ) -> anyhow::Result<()> {
+                self.inner.update(key, bounds, bytes, bytes_per_row)
             }
 
             fn remove(&self, key: &AtlasKey) {
@@ -13436,6 +13476,16 @@ mod tests {
             >,
         ) -> anyhow::Result<Option<crate::AtlasTile>> {
             Ok(self.keys.lock().get(&key).copied())
+        }
+
+        fn update(
+            &self,
+            _key: &AtlasKey,
+            _bounds: crate::Bounds<DevicePixels>,
+            _bytes: &[u8],
+            _bytes_per_row: u32,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("fixed glyph fixture does not support updates")
         }
 
         fn remove(&self, key: &AtlasKey) {
