@@ -97,6 +97,7 @@ pub struct WindowsWindowState {
     hwnd: HWND,
     pub(crate) a11y: RefCell<Option<A11yState>>,
     pub mouse_position: Cell<Point<Pixels>>,
+    pub(crate) pointer_lock: RefCell<crate::pointer_lock::PointerLock>,
 }
 
 pub(crate) struct WindowsWindowInner {
@@ -209,6 +210,7 @@ impl WindowsWindowState {
             direct_manipulation,
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
+            pointer_lock: RefCell::new(crate::pointer_lock::PointerLock::default()),
         })
     }
 
@@ -721,6 +723,7 @@ impl Drop for WindowsWindow {
         if self.inner.destroyed.get() {
             return;
         }
+        self.inner.state.pointer_lock.borrow_mut().release();
         self.inner.drag_lifetime.borrow_mut().take();
         self.inner.unregister();
         // Hiding the HWND can report deactivation and visibility changes after
@@ -757,6 +760,26 @@ impl Drop for WindowsWindow {
 }
 
 impl PlatformWindow for WindowsWindow {
+    fn set_pointer_lock(&self, enabled: bool) -> anyhow::Result<()> {
+        if enabled {
+            self.state.pointer_lock.borrow_mut().acquire(self.hwnd)?;
+            self.state
+                .cursor_visible
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            unsafe { SetCursor(None) };
+        } else {
+            self.state.pointer_lock.borrow_mut().release();
+            self.state
+                .cursor_visible
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            unsafe { SetCursor(self.state.current_cursor.get()) };
+        }
+        Ok(())
+    }
+
+    fn is_pointer_locked(&self) -> bool {
+        self.state.pointer_lock.borrow().active()
+    }
     fn can_start_external_drag(&self) -> bool {
         true
     }
