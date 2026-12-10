@@ -21,7 +21,7 @@ name = "accessibility_lifecycle"
 harness = false
 
 [[test]]
-name = "metal_display_link_lifecycle"
+name = "display_link_lifecycle"
 harness = false
 required-features = ["test-support"]
 
