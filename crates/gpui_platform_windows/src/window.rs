@@ -431,6 +431,8 @@ pub(crate) struct Callbacks {
     pub(crate) request_frame: Cell<Option<Box<dyn FnMut(RequestFrameOptions)>>>,
     pub(crate) input: Cell<Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>>,
     pub(crate) native_child_mouse_down: Cell<Option<Box<dyn FnMut(MouseDownEvent)>>>,
+    pub(crate) native_input_activity: Cell<Option<Box<dyn FnMut(gpui::InputActivityKind)>>>,
+    pub(crate) native_activity_position: Cell<Option<(i32, i32)>>,
     pub(crate) active_status_change: Cell<Option<Box<dyn FnMut(bool)>>>,
     pub(crate) visibility_change: Cell<Option<Box<dyn FnMut(WindowVisibility)>>>,
     pub(crate) hovered_status_change: Cell<Option<Box<dyn FnMut(bool)>>>,
@@ -1283,6 +1285,13 @@ impl PlatformWindow for WindowsWindow {
         if let Some(overlay) = self.state.native_overlay.borrow().as_ref() {
             overlay.set_regions(regions, self.state.scale_factor.get());
         }
+    }
+
+    fn on_native_input_activity(&self, callback: Box<dyn FnMut(gpui::InputActivityKind)>) {
+        self.state
+            .callbacks
+            .native_input_activity
+            .set(Some(callback));
     }
 
     fn on_native_child_mouse_down(&self, callback: Box<dyn FnMut(MouseDownEvent)>) {
