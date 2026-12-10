@@ -11178,7 +11178,6 @@ mod tests {
                 .child(canvas(
                     |_, _, _| (),
                     move |_, (), window, _| {
-                        let cancellations = cancellations.clone();
                         window.on_mouse_event(move |_: &PointerCancelEvent, phase, window, cx| {
                             if phase.capture() {
                                 assert!(!cx.has_active_drag());
