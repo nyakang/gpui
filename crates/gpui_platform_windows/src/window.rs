@@ -103,6 +103,7 @@ pub struct WindowsWindowState {
     /// The `CF_HDROP` data of a drag that `start_external_drag` accepted, waiting for
     /// `WM_GPUI_START_EXTERNAL_DRAG` to start the OS drag outside of GPUI's update.
     pub(crate) pending_external_drag: RefCell<Option<Owned<HGLOBAL>>>,
+    pub(crate) pointer_lock: RefCell<crate::pointer_lock::PointerLock>,
 }
 
 pub(crate) struct WindowsWindowInner {
@@ -221,6 +222,7 @@ impl WindowsWindowState {
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
             pending_external_drag: RefCell::new(None),
+            pointer_lock: RefCell::new(crate::pointer_lock::PointerLock::default()),
         })
     }
 
@@ -764,6 +766,7 @@ impl Drop for WindowsWindow {
         if self.inner.destroyed.get() {
             return;
         }
+        self.inner.state.pointer_lock.borrow_mut().release();
         self.inner.drag_lifetime.borrow_mut().take();
         self.inner.unregister();
         // Hiding the HWND can report deactivation and visibility changes after
@@ -801,6 +804,26 @@ impl Drop for WindowsWindow {
 }
 
 impl PlatformWindow for WindowsWindow {
+    fn set_pointer_lock(&self, enabled: bool) -> anyhow::Result<()> {
+        if enabled {
+            self.state.pointer_lock.borrow_mut().acquire(self.hwnd)?;
+            self.state
+                .cursor_visible
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            unsafe { SetCursor(None) };
+        } else {
+            self.state.pointer_lock.borrow_mut().release();
+            self.state
+                .cursor_visible
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            unsafe { SetCursor(self.state.current_cursor.get()) };
+        }
+        Ok(())
+    }
+
+    fn is_pointer_locked(&self) -> bool {
+        self.state.pointer_lock.borrow().active()
+    }
     fn can_start_external_drag(&self) -> bool {
         true
     }
