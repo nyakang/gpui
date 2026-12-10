@@ -100,6 +100,9 @@ pub(crate) struct WindowsPlatformState {
     /// thread; see [`DrawCoordinator`].
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
     graphics: RefCell<Option<GraphicsSession>>,
+    /// Shared with every window so captured pointer messages are only handed
+    /// across HWNDs while GPUI owns a typed in-process drag.
+    pub(crate) internal_drag_active: Rc<Cell<bool>>,
     low_power_mode_enabled: Cell<bool>,
 }
 
@@ -131,6 +134,7 @@ impl WindowsPlatformState {
             cursor_visible: Arc::new(AtomicBool::new(true)),
             draw_coordinator: Rc::new(DrawCoordinator::new()),
             graphics: RefCell::new(None),
+            internal_drag_active: Rc::new(Cell::new(false)),
             low_power_mode_enabled: Cell::new(false),
             menus: RefCell::new(Vec::new()),
         }
@@ -333,6 +337,7 @@ impl WindowsPlatform {
             windows_build_number: self.windows_build_number,
             graphics,
             draw_coordinator: self.inner.state.draw_coordinator.clone(),
+            internal_drag_active: self.inner.state.internal_drag_active.clone(),
         })
     }
 
@@ -1539,6 +1544,8 @@ pub(crate) struct WindowCreationInfo {
     pub(crate) graphics: GraphicsSession,
     /// Shared with [`WindowsPlatformState::draw_coordinator`] and every other window.
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
+    /// Shared with [`WindowsPlatformState::internal_drag_active`] and every other window.
+    pub(crate) internal_drag_active: Rc<Cell<bool>>,
 }
 
 struct PlatformWindowCreateContext {
