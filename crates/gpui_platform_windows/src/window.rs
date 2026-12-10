@@ -606,7 +606,7 @@ impl WindowsWindow {
 
             (dwexstyle, dwstyle)
         };
-        if graphics.uses_direct_composition() {
+        if graphics.uses_direct_composition() && !params.native_child_surfaces {
             dwexstyle |= WS_EX_NOREDIRECTIONBITMAP;
         }
 
