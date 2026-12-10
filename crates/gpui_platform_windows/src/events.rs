@@ -489,13 +489,8 @@ impl WindowsWindowInner {
         // Windows also destroys owned windows when their owner is destroyed.
         self.unregister();
         let callback = { self.state.callbacks.close.take() };
-        // Re-enable parent window if this was a modal dialog
-        if let Some(parent_hwnd) = self.parent_hwnd {
-            unsafe {
-                let _ = EnableWindow(parent_hwnd, true);
-                let _ = SetForegroundWindow(parent_hwnd);
-            }
-        }
+        self.modal_owner
+            .release(handle, crate::modal_owner::RestoreStage::Destroy);
 
         if let Some(callback) = callback {
             callback();
