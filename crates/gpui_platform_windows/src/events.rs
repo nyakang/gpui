@@ -532,6 +532,8 @@ impl WindowsWindowInner {
             }
         }
 
+        self.modal_owner
+            .close_requested(self.get_raw_handle(), true);
         // DefWindowProcW would destroy the HWND before GPUI processes the close.
         // Leave native destruction to WindowsWindow::drop.
         if let Some(callback) = self.state.callbacks.close.take() {
@@ -545,8 +547,10 @@ impl WindowsWindowInner {
         // Windows also destroys owned windows when their owner is destroyed.
         self.unregister();
         let callback = { self.state.callbacks.close.take() };
-        self.modal_owner
-            .release(handle, crate::modal_owner::RestoreStage::Destroy);
+        self.modal_owner.release(
+            self.get_raw_handle(),
+            crate::modal_owner::RestoreStage::Destroy,
+        );
 
         if let Some(callback) = callback {
             callback();
