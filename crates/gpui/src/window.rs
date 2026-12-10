@@ -4856,16 +4856,20 @@ impl Window {
                 let prepaint_start = self.prepaint_index();
                 let input = self.next_frame.deferred_draws[deferred_draw_ix].native_overlay_input;
                 self.with_native_overlay(input, |window| {
-                if let Some(mut element) = element {
-                    let content_mask =
-                        self.next_frame.deferred_draws[deferred_draw_ix].content_mask;
-                    let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
-                        window.with_rendered_view(current_view, |window| {
-                            window.with_rem_size(Some(rem_size), |window| {
-                                window.with_absolute_element_offset(absolute_offset, |window| {
-                                    window.with_content_mask(content_mask, |window| {
-                                        element.prepaint(window, cx);
-                                    });
+                    if let Some(mut element) = element {
+                        let content_mask =
+                            window.next_frame.deferred_draws[deferred_draw_ix].content_mask;
+                        let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
+                            window.with_rendered_view(current_view, |window| {
+                                window.with_rem_size(Some(rem_size), |window| {
+                                    window.with_absolute_element_offset(
+                                        absolute_offset,
+                                        |window| {
+                                            window.with_content_mask(content_mask, |window| {
+                                                element.prepaint(window, cx);
+                                            });
+                                        },
+                                    );
                                 });
                             });
                         });
