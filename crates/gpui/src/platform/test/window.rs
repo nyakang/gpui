@@ -1,11 +1,10 @@
 use crate::{
-    A11yCallbacks, AnyWindowHandle, Bounds, Decorations, DevicePixels, DispatchEventResult,
-    DisplayId, GpuSpecs, HeadlessAtlas, KeyDownEvent, NativeViewId, Pixels, Platform,
-    PlatformAtlas, PlatformDisplay, PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler,
-    PlatformWindow, Point, PromptButton, RequestFrameOptions, Scene, Size, TestDisplay,
-    TestPlatform, TextInputConfiguration, TextInputStateChange, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowInsets, WindowParams,
-    WindowVisibility,
+    AnyWindowHandle, Bounds, Decorations, DevicePixels, DispatchEventResult, DisplayId, GpuSpecs,
+    HeadlessAtlas, KeyDownEvent, NativeViewId, Pixels, Platform, PlatformAtlas, PlatformDisplay,
+    PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
+    PromptButton, RequestFrameOptions, Scene, Size, TestDisplay, TestPlatform,
+    TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowControlArea, WindowInsets, WindowParams, WindowVisibility,
 };
 use gpui_util::ResultExt as _;
 #[cfg(any(test, feature = "test-support"))]
@@ -40,7 +39,6 @@ pub(crate) struct TestWindowState {
     hit_test_native_view_callback: Option<Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>>,
     native_view_focused_callback: Option<Box<dyn FnMut(NativeViewId)>>,
     key_down_before_native_view_callback: Option<Box<dyn FnMut(KeyDownEvent) -> bool>>,
-    a11y_callbacks: Option<A11yCallbacks>,
     input_callback: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
     active_status_change_callback: Option<Box<dyn FnMut(bool)>>,
     visibility: WindowVisibility,
@@ -138,7 +136,6 @@ impl TestWindow {
             should_close_handler: None,
             close_callback: None,
             hit_test_window_control_callback: None,
-            a11y_callbacks: None,
             input_callback: None,
             pointer_locked: false,
             active_status_change_callback: None,
@@ -936,6 +933,34 @@ mod dynamic_texture_tests {
             let mut state = self.0.lock();
             state.tiles.remove(key);
             state.pixels.remove(key);
+        }
+
+        fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+            let keys: Vec<_> = self
+                .0
+                .lock()
+                .tiles
+                .keys()
+                .filter(|key| predicate(key))
+                .cloned()
+                .collect();
+            for key in keys {
+                self.remove(&key);
+            }
+        }
+
+        fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize {
+            let state = self.0.lock();
+            state
+                .tiles
+                .iter()
+                .filter(|(_, tile)| tile.texture_id == texture_id)
+                .map(|(key, _)| state.pixels.get(key).map_or(0, Vec::len))
+                .sum()
+        }
+
+        fn take_glyphs_invalidated(&self) -> bool {
+            false
         }
 
         fn update(
