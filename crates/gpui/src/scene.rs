@@ -57,6 +57,7 @@ pub struct Scene {
     primitive_bounds: BoundsTree,
     layer_stack: Vec<usize>,
     layers: VecDeque<Layer>,
+    native_overlay: bool,
     pub shadows: Vec<Shadow>,
     pub quads: Vec<Quad>,
     pub paths: Vec<PaintedPath>,
@@ -76,6 +77,7 @@ impl Scene {
         self.primitive_bounds.clear();
         self.layer_stack.clear();
         self.layers.clear();
+        self.native_overlay = false;
         self.paths.clear();
         self.shadows.clear();
         self.quads.clear();
@@ -184,7 +186,7 @@ impl Scene {
                 .insert(layer.bounds, layer.max_kind, layer.max_shared_kind);
         for range in layer.primitives {
             for operation in &paint_operations[range] {
-                if let PaintOperation::Primitive(primitive) = operation {
+                if let PaintOperation::Primitive(primitive, _) = operation {
                     self.push_primitive(primitive, order);
                 }
             }
@@ -204,7 +206,7 @@ impl Scene {
     ) {
         let mut part = Vec::new();
         for index in layer.primitives.into_iter().flatten() {
-            let PaintOperation::Primitive(primitive) = &paint_operations[index] else {
+            let PaintOperation::Primitive(primitive, _) = &paint_operations[index] else {
                 continue;
             };
             if primitive.kind() == PrimitiveKind::NativeView {
@@ -269,7 +271,7 @@ impl Scene {
             self.push_primitive(&primitive, order);
         }
         self.paint_operations
-            .push(PaintOperation::Primitive(primitive));
+            .push(PaintOperation::Primitive(primitive, self.native_overlay));
         true
     }
 
@@ -313,7 +315,9 @@ impl Scene {
         self.paint_operations.reserve(operations.len());
         while let [operation, rest @ ..] = operations {
             match operation {
-                PaintOperation::Primitive(primitive) => {
+                PaintOperation::Primitive(primitive, overlay) => {
+                    let previous = self.native_overlay;
+                    self.native_overlay |= overlay;
                     // Animation ids index the scene they were inserted into.
                     if let Primitive::MonochromeSprite(sprite) = primitive
                         && let Some(animation) =
@@ -323,6 +327,7 @@ impl Scene {
                     } else {
                         self.insert_primitive(primitive.clone());
                     }
+                    self.native_overlay = previous;
                     operations = rest;
                 }
                 PaintOperation::StartLayer(_) => {
@@ -354,6 +359,9 @@ impl Scene {
         if !self.layer_stack.is_empty() {
             return None;
         }
+        if self.native_overlay {
+            return None;
+        }
         let [PaintOperation::StartLayer(Some(layer_bounds)), body @ ..] = operations else {
             return None;
         };
@@ -363,7 +371,7 @@ impl Scene {
                 if prev_animations.get(sprite.animation.0 as usize).is_some())
         };
         let end = body.iter().position(|operation| {
-            !matches!(operation, PaintOperation::Primitive(primitive) if !is_animated(primitive))
+            !matches!(operation, PaintOperation::Primitive(primitive, _) if !is_animated(primitive))
         })?;
         let (primitives, [PaintOperation::EndLayer, ..]) = body.split_at(end) else {
             return None;
@@ -375,7 +383,7 @@ impl Scene {
                 layer_bounds.max_shared_kind,
             );
             for operation in primitives {
-                if let PaintOperation::Primitive(primitive) = operation {
+                if let PaintOperation::Primitive(primitive, _) = operation {
                     self.push_primitive(primitive, order);
                 }
             }
@@ -384,6 +392,48 @@ impl Scene {
         self.paint_operations
             .extend(operations[..consumed].iter().cloned());
         Some(consumed)
+    }
+
+    /// Change the target of subsequently recorded primitives, returning the
+    /// previous target. Cached paint operations retain their target on replay.
+    pub fn set_native_overlay(&mut self, overlay: bool) -> bool {
+        std::mem::replace(&mut self.native_overlay, overlay)
+    }
+
+    /// Split one layout/paint tree into the owner and transparent child-window
+    /// overlay surfaces. Layers are rebuilt independently to preserve ordering.
+    pub fn native_child_layers(&self) -> (Scene, Scene) {
+        let mut owner = Scene::default();
+        let mut overlay = Scene::default();
+        for operation in &self.paint_operations {
+            match operation {
+                PaintOperation::Primitive(primitive, on_overlay) => {
+                    let target = if *on_overlay {
+                        &mut overlay
+                    } else {
+                        &mut owner
+                    };
+                    if let Primitive::MonochromeSprite(sprite) = primitive
+                        && let Some(animation) = self.animations.get(sprite.animation.0 as usize)
+                    {
+                        target.insert_animated_sprite(*sprite, *animation);
+                    } else {
+                        target.insert_primitive(primitive.clone());
+                    }
+                }
+                PaintOperation::StartLayer(_) => {
+                    owner.push_layer();
+                    overlay.push_layer();
+                }
+                PaintOperation::EndLayer => {
+                    owner.pop_layer();
+                    overlay.pop_layer();
+                }
+            }
+        }
+        owner.finish();
+        overlay.finish();
+        (owner, overlay)
     }
 
     pub fn finish(&mut self) {
@@ -572,7 +622,7 @@ impl PrimitiveKind {
 
 #[derive(Clone)]
 pub(crate) enum PaintOperation {
-    Primitive(Primitive),
+    Primitive(Primitive, bool),
     /// Carries the layer's bounds once it's known to have no nested layers.
     StartLayer(Option<LayerBounds>),
     EndLayer,
@@ -980,6 +1030,59 @@ pub struct Quad {
 impl From<Quad> for Primitive {
     fn from(quad: Quad) -> Self {
         Primitive::Quad(quad)
+    }
+}
+
+#[cfg(test)]
+mod native_overlay_tests {
+    use crate::{Bounds, ContentMask, Quad, ScaledPixels, Scene, point, size};
+
+    fn quad(x: f32) -> Quad {
+        let bounds = Bounds::new(
+            point(ScaledPixels(x), ScaledPixels(0.)),
+            size(ScaledPixels(20.), ScaledPixels(20.)),
+        );
+        Quad {
+            bounds,
+            content_mask: ContentMask { bounds },
+            ..Quad::default()
+        }
+    }
+
+    #[test]
+    fn cached_primitives_keep_their_surface_and_layer_order() {
+        let mut first = Scene::default();
+        first.insert_primitive(quad(0.));
+        first.push_layer(quad(10.).bounds);
+        let previous = first.set_native_overlay(true);
+        first.insert_primitive(quad(10.));
+        first.set_native_overlay(previous);
+        first.pop_layer();
+        first.insert_primitive(quad(15.));
+        let mut cached = Scene::default();
+        cached.replay(0..first.len(), &first);
+        cached.finish();
+        for scene in [&first, &cached] {
+            let (base, overlay) = scene.native_child_layers();
+            assert_eq!(base.quads.len(), 2);
+            assert_eq!(overlay.quads.len(), 1);
+            assert_eq!(overlay.quads[0].bounds, quad(10.).bounds);
+            assert!(base.quads[0].order <= base.quads[1].order);
+        }
+    }
+
+    #[test]
+    fn a_cached_base_subtree_can_be_presented_in_an_overlay_scope() {
+        let mut base = Scene::default();
+        base.insert_primitive(quad(0.));
+        let mut next = Scene::default();
+        next.set_native_overlay(true);
+        next.replay(0..base.len(), &base);
+        next.set_native_overlay(false);
+        next.insert_primitive(quad(10.));
+        let (owner, overlay) = next.native_child_layers();
+        assert_eq!(owner.quads[0].bounds, quad(10.).bounds);
+        assert_eq!(overlay.quads[0].bounds, quad(0.).bounds);
     }
 }
 
@@ -1461,7 +1564,7 @@ mod tests {
             .iter()
             .filter_map(|operation| match operation {
                 PaintOperation::StartLayer(bounds) => Some(bounds.is_some()),
-                PaintOperation::Primitive(_) | PaintOperation::EndLayer => None,
+                PaintOperation::Primitive(_, _) | PaintOperation::EndLayer => None,
             })
             .collect()
     }
