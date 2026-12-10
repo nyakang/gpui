@@ -1621,6 +1621,7 @@ pub struct Window {
     #[cfg(feature = "profiler")]
     pub(crate) window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
+    input_activity: crate::input_activity::InputActivityTracker,
     touch_gestures: TouchGestureRecognizer,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
@@ -2631,6 +2632,20 @@ impl Window {
                     .unwrap_or(DispatchEventResult::default())
             })
         });
+        // Native children may run a nested message loop while App is borrowed.
+        // The content-free observer does not borrow App or any Entity.
+        platform_window.on_native_input_activity({
+            let observers = cx.input_activity_observers.clone();
+            Box::new(move |kind| {
+                observers.retain(|callback| {
+                    callback(crate::InputActivity {
+                        window_id: handle.window_id(),
+                        kind,
+                    });
+                    true
+                });
+            })
+        });
         platform_window.on_native_child_mouse_down({
             let mut cx = cx.to_async();
             Box::new(move |event| {
@@ -2827,6 +2842,7 @@ impl Window {
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::with_clock(handle.window_id(), clock)?,
             last_input_modality: InputModality::Mouse,
+            input_activity: Default::default(),
             touch_gestures: TouchGestureRecognizer::new(
                 cx.platform
                     .gestures()
@@ -7079,6 +7095,9 @@ impl Window {
     /// Dispatch a mouse, keyboard, or touch event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+        if let Some(kind) = self.input_activity.classify(&event) {
+            cx.report_input_activity(self.handle.window_id(), kind);
+        }
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();

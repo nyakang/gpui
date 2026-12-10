@@ -40,6 +40,7 @@ mod geometry;
 mod gestures;
 mod global;
 mod input;
+mod input_activity;
 mod inspector;
 mod interactive;
 mod key_dispatch;
@@ -114,16 +115,17 @@ pub use color::*;
 pub use element::*;
 pub use elements::*;
 pub use executor::*;
+pub use file_promise::{PromisedFileDescriptor, PromisedFileDragPayload, PromisedFileProvider};
 pub use geometry::*;
 pub use gestures::*;
 pub use global::*;
 pub use gpui_macros::{
     AppContext, IntoElement, Render, VisualContext, bench, property_test, register_action, test,
 };
-pub use file_promise::{PromisedFileDescriptor, PromisedFileDragPayload, PromisedFileProvider};
 pub use gpui_shared_string::*;
 pub use gpui_util::arc_cow::ArcCow;
 pub use input::*;
+pub use input_activity::{InputActivity, InputActivityKind};
 pub use inspector::*;
 pub use interactive::*;
 pub use keymap::*;
