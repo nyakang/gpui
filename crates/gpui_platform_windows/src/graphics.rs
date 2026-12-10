@@ -45,6 +45,10 @@ mod unavailable {
     pub(crate) enum GraphicsRenderer {}
 
     impl GraphicsRenderer {
+        pub(crate) fn set_native_overlay(&mut self, _hwnd: Option<HWND>) -> Result<()> {
+            match *self {}
+        }
+
         pub(crate) fn resize(&mut self, _size: Size<DevicePixels>) {
             match *self {}
         }
