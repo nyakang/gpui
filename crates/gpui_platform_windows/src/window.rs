@@ -89,6 +89,8 @@ pub struct WindowsWindowState {
     pub display: Cell<WindowsDisplay>,
     /// Shared with [`WindowsPlatformState::draw_coordinator`] and every other window.
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
+    /// Shared with every window to gate same-process cross-window drag routing.
+    pub(crate) internal_drag_active: Rc<Cell<bool>>,
     fullscreen: Cell<Option<StyleAndBounds>>,
     pending_show: Cell<Option<SHOW_WINDOW_CMD>>,
     hwnd: HWND,
@@ -135,6 +137,7 @@ impl WindowsWindowState {
         appearance: WindowAppearance,
         draw_coordinator: Rc<DrawCoordinator>,
         border_offset: WindowBorderOffset,
+        internal_drag_active: Rc<Cell<bool>>,
     ) -> Result<Self> {
         let scale_factor = {
             let monitor_dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
@@ -204,6 +207,7 @@ impl WindowsWindowState {
             pending_show: Cell::new(None),
             hwnd,
             draw_coordinator,
+            internal_drag_active,
             direct_manipulation,
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
@@ -302,6 +306,7 @@ impl WindowsWindowInner {
             context.appearance,
             context.draw_coordinator.clone(),
             context.border_offset.clone(),
+            context.internal_drag_active.clone(),
         )?;
 
         Ok(Rc::new(Self {
@@ -441,6 +446,7 @@ struct WindowCreateContext {
     windows_build_number: u32,
     graphics: GraphicsSession,
     draw_coordinator: Rc<DrawCoordinator>,
+    internal_drag_active: Rc<Cell<bool>>,
     parent_hwnd: Option<HWND>,
     border_offset: WindowBorderOffset,
     client_bounds: Bounds<DevicePixels>,
@@ -473,6 +479,7 @@ impl WindowsWindow {
             windows_build_number,
             graphics,
             draw_coordinator,
+            internal_drag_active,
         } = creation_info;
         register_window_class(icon);
         let parent_hwnd = if params.kind == WindowKind::Dialog {
@@ -593,6 +600,7 @@ impl WindowsWindow {
             windows_build_number,
             graphics,
             draw_coordinator,
+            internal_drag_active,
             parent_hwnd,
             border_offset,
             client_bounds: if fullscreen { monitor } else { restore_bounds },
@@ -1041,6 +1049,10 @@ impl PlatformWindow for WindowsWindow {
 
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
         self.state.callbacks.input.set(Some(callback));
+    }
+
+    fn set_internal_drag_active(&self, active: bool) {
+        self.state.internal_drag_active.set(active);
     }
 
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
