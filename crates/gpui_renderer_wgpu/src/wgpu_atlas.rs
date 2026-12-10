@@ -435,7 +435,7 @@ impl WgpuAtlasTextures {
             }
         }
 
-        let texture = self.push_texture(size, texture_kind, dedicated, is_image);
+        let texture = self.push_texture(size, texture_kind, dedicated, is_image)?;
         texture.allocate(size)
     }
 
@@ -445,7 +445,7 @@ impl WgpuAtlasTextures {
         kind: AtlasTextureKind,
         dedicated: bool,
         is_image: bool,
-    ) -> &mut WgpuAtlasTexture {
+    ) -> Option<&mut WgpuAtlasTexture> {
         let max_texture_size = self.max_texture_size as i32;
         let max_atlas_size = Size {
             width: DevicePixels(max_texture_size),
@@ -469,6 +469,14 @@ impl WgpuAtlasTextures {
             .saturating_mul(size.height.0 as usize)
             .saturating_mul(bytes_per_pixel);
 
+        // Native wgpu resolves allocation scopes synchronously. Capture GPU OOM
+        // before it reaches the default uncaptured-error panic handler.
+        #[cfg(not(target_family = "wasm"))]
+        let scopes = (
+            self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory),
+            self.device.push_error_scope(wgpu::ErrorFilter::Validation),
+            self.device.push_error_scope(wgpu::ErrorFilter::Internal),
+        );
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("atlas"),
             size: wgpu::Extent3d {
@@ -486,6 +494,15 @@ impl WgpuAtlasTextures {
         });
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let internal_ok = allocation_scope_succeeded(scopes.2);
+            let validation_ok = allocation_scope_succeeded(scopes.1);
+            let memory_ok = allocation_scope_succeeded(scopes.0);
+            if !internal_ok || !validation_ok || !memory_ok {
+                return None;
+            }
+        }
 
         let texture_list = &mut self.storage[kind];
         let index = texture_list.free_list.pop();
@@ -510,18 +527,10 @@ impl WgpuAtlasTextures {
 
         if let Some(ix) = index {
             texture_list.textures[ix] = Some(atlas_texture);
-            texture_list
-                .textures
-                .get_mut(ix)
-                .and_then(|t| t.as_mut())
-                .expect("texture must exist")
+            texture_list.textures.get_mut(ix).and_then(|t| t.as_mut())
         } else {
             texture_list.textures.push(Some(atlas_texture));
-            texture_list
-                .textures
-                .last_mut()
-                .and_then(|t| t.as_mut())
-                .expect("texture must exist")
+            texture_list.textures.last_mut().and_then(|t| t.as_mut())
         }
     }
 
@@ -791,6 +800,43 @@ mod tests {
                 .map_err(|error| anyhow::anyhow!("failed to request device: {error}"))?;
             Ok((Arc::new(device), Arc::new(queue)))
         })
+    }
+
+    #[test]
+    fn native_allocation_errors_do_not_poison_later_allocations() -> anyhow::Result<()> {
+        let (device, queue) = test_device_and_queue()?;
+        let limit = device.limits().max_texture_dimension_2d;
+        let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
+        let mut state = atlas.0.lock();
+        // Ask for an invalid GPU extent, without allocating a huge CPU buffer
+        // or exhausting GPU memory. The native error must be captured.
+        state.backend.max_texture_size = limit + 1;
+        assert!(
+            state
+                .backend
+                .push_texture(
+                    Size {
+                        width: DevicePixels((limit + 1) as i32),
+                        height: DevicePixels(1),
+                    },
+                    AtlasTextureKind::Polychrome
+                )
+                .is_none()
+        );
+        state.backend.max_texture_size = limit;
+        assert!(
+            state
+                .backend
+                .push_texture(
+                    Size {
+                        width: DevicePixels(1),
+                        height: DevicePixels(1),
+                    },
+                    AtlasTextureKind::Polychrome
+                )
+                .is_some()
+        );
+        Ok(())
     }
 
     #[test]
@@ -1173,4 +1219,19 @@ mod tests {
         assert!(!atlas.take_glyphs_invalidated());
         Ok(())
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn allocation_scope_succeeded(scope: wgpu::ErrorScopeGuard) -> bool {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+    // Do not wait on a driver or a future from a different backend on the UI
+    // thread. An unexpectedly deferred result is conservatively rejected.
+    let mut result = std::pin::pin!(scope.pop());
+    matches!(
+        result
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(None)
+    )
 }
