@@ -1368,6 +1368,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// Observe a native child's original mouse-down before it is delivered.
     /// This callback must not synthesize or replay the input to the child.
     fn on_native_child_mouse_down(&self, _callback: Box<dyn FnMut(crate::MouseDownEvent)>) {}
+
+    /// Observe native child input without redispatching it through GPUI controls.
+    fn on_native_input_activity(&self, _callback: Box<dyn FnMut(crate::InputActivityKind)>) {}
     fn schedule_frame(&self) {}
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
     fn is_subpixel_rendering_supported(&self) -> bool;
@@ -2396,6 +2399,10 @@ impl PlatformInputHandler {
     pub fn replace_text_in_range(&mut self, replacement_range: Option<Range<usize>>, text: &str) {
         self.cx
             .update(|window, cx| {
+                cx.report_input_activity(
+                    Window::window_handle(window).window_id(),
+                    crate::InputActivityKind::Text,
+                );
                 self.handler
                     .replace_text_in_range(replacement_range, text, window, cx);
             })
@@ -2410,6 +2417,10 @@ impl PlatformInputHandler {
     ) {
         self.cx
             .update(|window, cx| {
+                cx.report_input_activity(
+                    Window::window_handle(window).window_id(),
+                    crate::InputActivityKind::Text,
+                );
                 self.handler.replace_and_mark_text_in_range(
                     range_utf16,
                     new_text,
@@ -2430,7 +2441,13 @@ impl PlatformInputHandler {
 
     pub fn paste(&mut self, item: ClipboardItem) {
         self.cx
-            .update(|window, cx| self.handler.paste(item, window, cx))
+            .update(|window, cx| {
+                cx.report_input_activity(
+                    Window::window_handle(window).window_id(),
+                    crate::InputActivityKind::Text,
+                );
+                self.handler.paste(item, window, cx)
+            })
             .ok();
     }
 
