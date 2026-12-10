@@ -20,6 +20,11 @@ doctest = false
 name = "accessibility_lifecycle"
 harness = false
 
+[[test]]
+name = "metal_display_link_lifecycle"
+harness = false
+required-features = ["test-support"]
+
 [features]
 default = ["gpui/default"]
 bench-support = ["gpui/bench-support", "gpui_platform_apple/bench-support"]
