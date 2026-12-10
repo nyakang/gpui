@@ -494,7 +494,7 @@ impl Scene {
         }
         let mut first_painted: Vec<(NativeViewId, HitboxId)> = Vec::new();
         for operation in &self.paint_operations {
-            if let PaintOperation::Primitive(Primitive::NativeView(native_view)) = operation
+            if let PaintOperation::Primitive(Primitive::NativeView(native_view), _) = operation
                 && !first_painted.iter().any(|(id, _)| *id == native_view.id)
             {
                 first_painted.push((native_view.id, native_view.hitbox_id));
