@@ -1004,6 +1004,8 @@ impl PlatformInput {
             | PlatformInput::LongPress(_)
             | PlatformInput::TouchDrag(_)
             | PlatformInput::BackGesture(_)
+            | PlatformInput::PointerLock(_)
+            | PlatformInput::PointerCancelled(_)
             | PlatformInput::FileDrop(_) => None,
         }
     }
