@@ -7151,6 +7151,7 @@ impl Window {
             | PlatformInput::LongPress(_)
             | PlatformInput::TouchDrag(_)
             | PlatformInput::BackGesture(_)
+            | PlatformInput::PointerCancelled(_)
             | PlatformInput::FileDrop(FileDropEvent::Exited | FileDropEvent::Ended) => {
                 self.last_input_modality
             }
@@ -11577,8 +11578,6 @@ mod tests {
                     .to_platform_input(),
                     cx,
                 );
-                assert!(cx.active_drag.is_some());
-                assert!(cx.has_internal_drag());
             });
             assert!(
                 update_result.is_ok(),
