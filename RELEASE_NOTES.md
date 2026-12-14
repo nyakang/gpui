@@ -90,6 +90,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Fixed
 
+- gpui_platform_windows: Preserve requested maximization across deferred first show and launcher overrides.
 - gpui: A uniform list's underlying `ScrollHandle` now reports the row count, row bounds and visible indices, and can scroll to rows outside the viewport without laying them all out. ([#478](https://github.com/zed-industries/gpui/pull/478))
 - gpui: `UniformListScrollHandle::scroll_to_bottom` now scrolls vertically flipped lists to the bottom without overflowing the item index. ([#478](https://github.com/zed-industries/gpui/pull/478))
 - gpui: Uniform lists now reserve the requested number of rows below the target when scrolling with `ScrollStrategy::Bottom` and an offset, including when the target is already visible in that margin. ([#478](https://github.com/zed-industries/gpui/pull/478))

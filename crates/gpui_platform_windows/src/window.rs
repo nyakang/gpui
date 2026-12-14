@@ -264,7 +264,8 @@ impl WindowsWindowState {
 
         if self.is_fullscreen() {
             WindowBounds::Fullscreen(self.fullscreen_restore_bounds.get())
-        } else if maximized {
+        } else if maximized || self.pending_show.get() == Some(SW_SHOWMAXIMIZED) {
+            // A workspace can snapshot this HWND before the deferred first show.
             WindowBounds::Maximized(bounds)
         } else {
             WindowBounds::Windowed(bounds)
@@ -412,6 +413,15 @@ impl WindowsWindowInner {
         }
         unsafe {
             let _ = ShowWindow(self.hwnd, show);
+            // STARTUPINFO can override the first ShowWindow command. Respect
+            // minimized launches and only correct an ordinary visible window.
+            if show == SW_SHOWMAXIMIZED
+                && IsWindowVisible(self.hwnd).as_bool()
+                && !IsIconic(self.hwnd).as_bool()
+                && !IsZoomed(self.hwnd).as_bool()
+            {
+                let _ = ShowWindow(self.hwnd, SW_SHOWMAXIMIZED);
+            }
         }
     }
 
@@ -718,13 +728,10 @@ impl WindowsWindow {
         if params.kind == WindowKind::PopUp {
             hide_dwm_border(hwnd, windows_build_number);
         }
-        // Both show the window in the state it was created in, while
-        // `SW_SHOWNOACTIVATE` would restore a maximized window.
-        let show = if params.show && !params.focus {
-            SW_SHOWNA
-        } else {
-            SW_SHOW
-        };
+        let show = initial_show_command(
+            matches!(params.window_bounds, WindowBounds::Maximized(_)),
+            params.show && !params.focus,
+        );
         this.state.pending_show.set(Some(show));
 
         if params.show {
@@ -1867,6 +1874,17 @@ fn register_drag_drop(window: &Rc<WindowsWindowInner>) -> Result<()> {
     Ok(())
 }
 
+fn initial_show_command(maximized: bool, no_activate: bool) -> SHOW_WINDOW_CMD {
+    if no_activate {
+        // Keep WS_MAXIMIZE without taking focus from another window.
+        SW_SHOWNA
+    } else if maximized {
+        SW_SHOWMAXIMIZED
+    } else {
+        SW_SHOW
+    }
+}
+
 fn calculate_window_rect(bounds: Bounds<DevicePixels>, border_offset: &WindowBorderOffset) -> RECT {
     // NOTE:
     // The reason we're not using `AdjustWindowRectEx()` here is
@@ -2046,6 +2064,15 @@ mod tests {
     };
     use gpui::{Bounds, DevicePixels, MouseButton, point, px, size};
     use std::{cell::Cell, time::Duration};
+
+    #[test]
+    fn first_show_preserves_maximization_and_respects_inactive_windows() {
+        use super::{SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNA, initial_show_command};
+        assert_eq!(initial_show_command(true, false), SW_SHOWMAXIMIZED);
+        assert_eq!(initial_show_command(false, false), SW_SHOW);
+        assert_eq!(initial_show_command(true, true), SW_SHOWNA);
+        assert_eq!(initial_show_command(false, true), SW_SHOWNA);
+    }
 
     fn border(width: i32, height: i32, left: i32, top: i32) -> WindowBorderOffset {
         WindowBorderOffset {
