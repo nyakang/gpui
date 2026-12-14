@@ -90,6 +90,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Fixed
 
+- gpui_platform_linux: Prefer file URIs on X11 when a file manager offers both text and file paths. ([NyaTerm #1088](https://github.com/nyakang/nyaterm/issues/1088))
 - gpui_platform_windows: Preserve requested maximization across deferred first show and launcher overrides.
 - gpui: A uniform list's underlying `ScrollHandle` now reports the row count, row bounds and visible indices, and can scroll to rows outside the viewport without laying them all out. ([#478](https://github.com/zed-industries/gpui/pull/478))
 - gpui: `UniformListScrollHandle::scroll_to_bottom` now scrolls vertically flipped lists to the bottom without overflowing the item index. ([#478](https://github.com/zed-industries/gpui/pull/478))

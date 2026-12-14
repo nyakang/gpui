@@ -865,20 +865,11 @@ impl X11Client {
 
                 if event.type_ == state.atoms.XdndEnter {
                     state.xdnd_state.other_window = atom;
-                    if (arg1 & 0x1) == 0x1 {
-                        state.xdnd_state.drag_type = xdnd_get_supported_atom(
-                            &state.xcb_connection,
-                            &state.atoms,
-                            state.xdnd_state.other_window,
-                        );
+                    state.xdnd_state.drag_type = if arg1 & 1 != 0 {
+                        xdnd_get_supported_atom(&state.xcb_connection, &state.atoms, atom)
                     } else {
-                        if let Some(atom) = [arg2, arg3, arg4]
-                            .into_iter()
-                            .find(|atom| xdnd_is_atom_supported(*atom, &state.atoms))
-                        {
-                            state.xdnd_state.drag_type = atom;
-                        }
-                    }
+                        xdnd_preferred_type([arg2, arg3, arg4], &state.atoms)
+                    };
                 } else if event.type_ == state.atoms.XdndLeave {
                     let position = state.xdnd_state.position;
                     drop(state);
@@ -2266,13 +2257,28 @@ fn check_gtk_frame_extents_supported(
     supported_atom_ids.contains(&atoms._GTK_FRAME_EXTENTS)
 }
 
-fn xdnd_is_atom_supported(atom: u32, atoms: &XcbAtoms) -> bool {
-    atom == atoms.TEXT
-        || atom == atoms.STRING
-        || atom == atoms.UTF8_STRING
-        || atom == atoms.TEXT_PLAIN
-        || atom == atoms.TEXT_PLAIN_UTF8
-        || atom == atoms.TextUriList
+fn xdnd_preferred_type(offered: impl IntoIterator<Item = u32>, atoms: &XcbAtoms) -> u32 {
+    // Deepin offers a plain-text application label before its file URIs.
+    // Keep the source's text preference only when it offers no URI list.
+    let mut fallback = 0;
+    for atom in offered {
+        if atom == atoms.TextUriList {
+            return atom;
+        }
+        if fallback == 0
+            && [
+                atoms.TEXT,
+                atoms.STRING,
+                atoms.UTF8_STRING,
+                atoms.TEXT_PLAIN,
+                atoms.TEXT_PLAIN_UTF8,
+            ]
+            .contains(&atom)
+        {
+            fallback = atom;
+        }
+    }
+    fallback
 }
 
 fn xdnd_get_supported_atom(
@@ -2294,11 +2300,7 @@ fn xdnd_get_supported_atom(
     .log_with_level(Level::Warn)
         && let Some(atoms) = reply.value32()
     {
-        for atom in atoms {
-            if xdnd_is_atom_supported(atom, supported_atoms) {
-                return atom;
-            }
-        }
+        return xdnd_preferred_type(atoms, supported_atoms);
     }
     0
 }
@@ -3107,5 +3109,57 @@ mod tests {
 
         // Assert pressing space while on the Czech layout still types a space.
         assert_eq!(key_event_state.key_get_utf8(space), " ");
+    }
+}
+
+#[cfg(test)]
+mod xdnd_tests {
+    use super::{XcbAtoms, xdnd_preferred_type};
+
+    fn atoms() -> XcbAtoms {
+        XcbAtoms {
+            TEXT: 1,
+            STRING: 2,
+            UTF8_STRING: 3,
+            TEXT_PLAIN: 4,
+            TEXT_PLAIN_UTF8: 5,
+            TextUriList: 6,
+            ..XcbAtoms::default()
+        }
+    }
+
+    #[test]
+    fn xdnd_prefers_file_uris_in_inline_and_extended_offers() {
+        let a = &atoms();
+        let inline = [a.TEXT_PLAIN, a.TextUriList, 0];
+        let deepin = [
+            a.TEXT_PLAIN,
+            a.UTF8_STRING,
+            a.STRING,
+            a.TEXT,
+            a.TextUriList,
+            7,
+        ];
+        assert_eq!(xdnd_preferred_type(inline, a), a.TextUriList);
+        assert_eq!(xdnd_preferred_type(deepin, a), a.TextUriList);
+        assert_eq!(
+            xdnd_preferred_type([a.TextUriList, a.TEXT, 0], a),
+            a.TextUriList
+        );
+    }
+
+    #[test]
+    fn xdnd_preserves_first_supported_text_fallback_and_ignores_unknown_types() {
+        let a = &atoms();
+        assert_eq!(
+            xdnd_preferred_type([7, a.STRING, a.TEXT_PLAIN_UTF8], a),
+            a.STRING
+        );
+        assert_eq!(
+            xdnd_preferred_type([a.TEXT_PLAIN_UTF8, a.TEXT], a),
+            a.TEXT_PLAIN_UTF8
+        );
+        assert_eq!(xdnd_preferred_type([7, 0, 0], a), 0);
+        assert_eq!(xdnd_preferred_type([], a), 0);
     }
 }
