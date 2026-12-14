@@ -284,7 +284,11 @@ impl X11ClientStatePtr {
         client.schedule_xim();
     }
 
-    pub(super) fn update_ime_position(&self, window: xproto::Window, bounds: Bounds<gpui::ScaledPixels>) {
+    pub(super) fn update_ime_position(
+        &self,
+        window: xproto::Window,
+        bounds: Bounds<gpui::ScaledPixels>,
+    ) {
         let Some(client) = self.get_client() else {
             return;
         };
@@ -297,7 +301,7 @@ impl X11ClientStatePtr {
         client.schedule_xim();
     }
 
-    pub fn input_target_changed(&self, window: xproto::Window) {
+    pub(super) fn input_target_changed(&self, window: xproto::Window) {
         let Some(client) = self.get_client() else {
             return;
         };
@@ -311,7 +315,7 @@ impl X11ClientStatePtr {
         client.schedule_xim();
     }
 
-    pub fn request_ime_position(&self, window: xproto::Window) {
+    pub(super) fn request_ime_position(&self, window: xproto::Window) {
         let Some(client) = self.get_client() else {
             return;
         };
