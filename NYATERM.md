@@ -1,5 +1,17 @@
 # NyaTerm standalone GPUI fork
 
+## macOS modal file panels (NyaTerm #1609)
+
+In f1878477, present open and save panels as sheets on the active modal
+window. A standalone panel could appear behind the connection editor and
+receive no input. Cancel deferred requests if the modal owner changes,
+disappears or already has a sheet. Ordinary windows keep standalone panels.
+
+On Linux, cargo check and Clippy passed for the aarch64-apple-darwin
+gpui_platform_macos test targets with test-support and runtime_shaders.
+Formatting and release note checks passed. The three new native tests
+still need to run under a macOS window manager.
+
 ## Windows startup App re-entry
 
 Defer the `Application::run` and `run_embedded` launch callbacks to the next
