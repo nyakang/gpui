@@ -2205,7 +2205,7 @@ impl PlatformWindow for WaylandWindow {
             }
 
             state.redraw_requested = true;
-            return gpui::DrawOutcome::Presented;
+            return gpui::DrawOutcome::Deferred;
         }
 
         // Surface state changed during this GPUI tick is included in this presentation.
@@ -2214,18 +2214,29 @@ impl PlatformWindow for WaylandWindow {
             let callback = state.surface.frame(&state.globals.qh, state.surface.id());
             state.pending_frame_callback = Some(callback);
         }
-        if renderer.draw(scene) {
+        let outcome = if renderer.draw(scene) {
             state.presentation = PresentationState::Presented;
             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+            gpui::DrawOutcome::Presented
         } else {
             state.presentation = state.presentation.failed();
             self.0.frame_loop.set(FrameLoop::PresentationFailed);
-        }
+            state.redraw_requested = true;
+            gpui::DrawOutcome::Deferred
+        };
 
         if renderer.needs_redraw() {
             state.redraw_requested = true;
         }
-        gpui::DrawOutcome::Presented
+        outcome
+    }
+
+    fn request_gpu_recovery(&self) {
+        let mut state = self.borrow_mut();
+        if let Some(renderer) = &state.renderer {
+            renderer.request_recovery();
+            state.redraw_requested = true;
+        }
     }
 
     fn schedule_frame(&self) {

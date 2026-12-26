@@ -2833,6 +2833,12 @@ impl Window {
         }
     }
 
+    /// Requests GPU recovery and schedules a complete redraw of this window.
+    pub fn request_gpu_recovery(&mut self) {
+        self.platform_window.request_gpu_recovery();
+        self.invalidate_for_refresh();
+    }
+
     pub(crate) fn invalidate_for_refresh(&mut self) {
         self.refreshing = true;
         self.invalidator.set_dirty(

@@ -1,4 +1,6 @@
-use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
+use crate::{
+    CompositorGpuHint, DeviceError, DeviceErrorKind, DeviceErrorState, WgpuAtlas, WgpuContext,
+};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::{
@@ -264,7 +266,6 @@ pub struct WgpuRenderer {
     failed_frame_count: u32,
     device_errors: Arc<DeviceErrorState>,
     observed_error_generation: u64,
-    last_surface_error: Option<String>,
     needs_redraw: bool,
 }
 
@@ -570,7 +571,6 @@ impl WgpuRenderer {
             failed_frame_count: 0,
             device_errors: Arc::clone(context.errors()),
             observed_error_generation: 0,
-            last_surface_error: None,
             needs_redraw: false,
         })
     }
@@ -1168,7 +1168,7 @@ impl WgpuRenderer {
             .device_errors
             .observe_error(&mut self.observed_error_generation)
         {
-            anyhow::bail!("GPU error while rendering to an image: {error}");
+            anyhow::bail!("GPU error while rendering to an image: {}", error.message);
         }
         let pixels = pixels?;
         if opaque {
@@ -1198,27 +1198,32 @@ impl WgpuRenderer {
             return false;
         };
 
-        if let Some(error) = self.last_surface_error.take().or_else(|| {
-            self.device_errors
-                .observe_error(&mut self.observed_error_generation)
-        }) {
+        if let Some(error) = self
+            .device_errors
+            .observe_error(&mut self.observed_error_generation)
+        {
             self.failed_frame_count += 1;
+            let DeviceError { kind, message } = error;
             log::error!(
-                "GPU error during frame (failure {} of 10): {error}",
+                "GPU error during frame (failure {}): {message}",
                 self.failed_frame_count
             );
 
-            // TBD. Does retrying more actually help?
-            if self.failed_frame_count > 10 {
-                panic!("Too many consecutive GPU errors. Last error: {error}");
-            } else if self.failed_frame_count > 5 {
+            if self.failed_frame_count >= 3
+                && matches!(
+                    kind,
+                    DeviceErrorKind::Validation | DeviceErrorKind::Internal
+                )
+            {
+                log::warn!(
+                    "requesting GPU context recovery after {} consecutive errors",
+                    self.failed_frame_count
+                );
+                self.device_errors.request_recovery();
                 self.atlas.clear();
                 self.needs_redraw = true;
-                self.failed_frame_count = 0;
-                return false;
             }
-        } else {
-            self.failed_frame_count = 0;
+            return false;
         }
 
         let frame = match surface.get_current_texture() {
@@ -1237,7 +1242,16 @@ impl WgpuRenderer {
                 return false;
             }
             wgpu::CurrentSurfaceTexture::Validation => {
-                self.last_surface_error = Some("Surface texture validation error".to_string());
+                self.failed_frame_count += 1;
+                log::error!(
+                    "GPU surface validation error (failure {})",
+                    self.failed_frame_count
+                );
+                if self.failed_frame_count >= 3 {
+                    self.device_errors.request_recovery();
+                    self.atlas.clear();
+                    self.needs_redraw = true;
+                }
                 return false;
             }
         };
@@ -1256,10 +1270,17 @@ impl WgpuRenderer {
             core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT, None)
         {
             log::error!("{error:#}");
+            self.failed_frame_count += 1;
+            if self.failed_frame_count >= 3 {
+                self.device_errors.request_recovery();
+                self.atlas.clear();
+                self.needs_redraw = true;
+            }
             return false;
         }
 
         core.resources.queue.present(frame);
+        self.failed_frame_count = 0;
         #[cfg(not(target_family = "wasm"))]
         if core.atlas.take_dropped_textures() {
             core.atlas.schedule_reclaim_poll();
@@ -2268,6 +2289,11 @@ impl WgpuRenderer {
         self.device_errors.device_lost()
     }
 
+    /// Requests a complete context rebuild on the next frame.
+    pub fn request_recovery(&self) {
+        self.device_errors.request_recovery();
+    }
+
     /// Returns true if a redraw is needed because GPU state was cleared.
     /// Calling this method clears the flag.
     pub fn needs_redraw(&mut self) -> bool {
@@ -2313,12 +2339,6 @@ impl WgpuRenderer {
             // Drop old resources to release Arc<Device>/Arc<Queue> and GPU resources
             self.state = RendererState::Released;
             *gpu_context.borrow_mut() = None;
-
-            // Wait briefly for the GPU driver to stabilize, then try to
-            // recreate the context without software renderers. If this fails
-            // the caller should request another frame and retry — the real GPU
-            // may need more time to come back (e.g. after suspend/resume).
-            std::thread::sleep(std::time::Duration::from_millis(350));
 
             let (surface, new_context) = WgpuContext::new_with_surface(
                 window,
@@ -2798,7 +2818,7 @@ impl WgpuHeadlessRenderer {
             .errors()
             .observe_error(&mut self.observed_error_generation)
         {
-            anyhow::bail!("GPU error during headless rendering: {error}");
+            anyhow::bail!("GPU error during headless rendering: {}", error.message);
         }
         Ok(())
     }

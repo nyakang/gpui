@@ -1958,15 +1958,28 @@ impl PlatformWindow for X11Window {
             }
 
             inner.redraw_requested = true;
-            return gpui::DrawOutcome::Presented;
+            return gpui::DrawOutcome::Deferred;
         }
 
-        renderer.draw(scene);
+        let presented = renderer.draw(scene);
 
         if renderer.needs_redraw() {
             inner.redraw_requested = true;
         }
-        gpui::DrawOutcome::Presented
+        if presented {
+            gpui::DrawOutcome::Presented
+        } else {
+            inner.redraw_requested = true;
+            gpui::DrawOutcome::Deferred
+        }
+    }
+
+    fn request_gpu_recovery(&self) {
+        let mut state = self.0.state.borrow_mut();
+        if let Some(renderer) = &state.renderer {
+            renderer.request_recovery();
+            state.redraw_requested = true;
+        }
     }
 
     #[cfg(feature = "test-support")]

@@ -9,6 +9,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wgpu::TextureFormat;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeviceErrorKind {
+    OutOfMemory,
+    Validation,
+    Internal,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeviceError {
+    pub kind: DeviceErrorKind,
+    pub message: String,
+}
+
 #[derive(Clone)]
 pub struct WgpuContext {
     pub instance: wgpu::Instance,
@@ -30,7 +43,8 @@ pub struct WgpuContext {
 #[derive(Default)]
 pub struct DeviceErrorState {
     lost: AtomicBool,
-    last_error: Mutex<(u64, Option<String>)>,
+    recovery_requested: AtomicBool,
+    last_error: Mutex<(u64, Option<DeviceError>)>,
 }
 
 impl DeviceErrorState {
@@ -47,17 +61,31 @@ impl DeviceErrorState {
         });
         device.on_uncaptured_error(Arc::new({
             let errors = Arc::clone(&errors);
-            move |error| errors.record(error.to_string())
+            move |error| {
+                let kind = match &error {
+                    wgpu::Error::OutOfMemory { .. } => DeviceErrorKind::OutOfMemory,
+                    wgpu::Error::Validation { .. } => DeviceErrorKind::Validation,
+                    wgpu::Error::Internal { .. } => DeviceErrorKind::Internal,
+                };
+                errors.record(DeviceError {
+                    kind,
+                    message: error.to_string(),
+                });
+            }
         }));
         errors
     }
 
     /// Returns true if the GPU device was lost (e.g., due to driver crash, suspend/resume).
     pub fn device_lost(&self) -> bool {
-        self.lost.load(Ordering::Relaxed)
+        self.lost.load(Ordering::Relaxed) || self.recovery_requested.load(Ordering::Relaxed)
     }
 
-    fn record(&self, error: String) {
+    pub fn request_recovery(&self) {
+        self.recovery_requested.store(true, Ordering::Relaxed);
+    }
+
+    fn record(&self, error: DeviceError) {
         let mut last_error = self.last_error.lock();
         last_error.0 = last_error.0.wrapping_add(1);
         last_error.1 = Some(error);
@@ -67,7 +95,7 @@ impl DeviceErrorState {
     /// Start each observer at zero, including after switching devices, so errors
     /// raised during construction are observed. Multiple errors between observations
     /// coalesce into the latest error; this is not an error queue.
-    pub fn observe_error(&self, generation: &mut u64) -> Option<String> {
+    pub fn observe_error(&self, generation: &mut u64) -> Option<DeviceError> {
         let last_error = self.last_error.lock();
         if *generation == last_error.0 {
             return None;
@@ -911,8 +939,8 @@ fn vulkan_choice_is_final(
 #[cfg(test)]
 mod tests {
     use super::{
-        CompositorGpuHint, DeviceErrorState, WgpuContext, gl_supports_instance_buffers,
-        parse_pci_id, vulkan_choice_is_final,
+        CompositorGpuHint, DeviceError, DeviceErrorKind, DeviceErrorState, WgpuContext,
+        gl_supports_instance_buffers, parse_pci_id, vulkan_choice_is_final,
     };
     use crate::WgpuSurfaceConfig;
     use gpui::{DevicePixels, size};
@@ -935,15 +963,33 @@ mod tests {
         let mut first = 0;
         let mut second = 0;
         assert_eq!(errors.observe_error(&mut first), None);
-        errors.record("first".into());
-        assert_eq!(errors.observe_error(&mut first).as_deref(), Some("first"));
+        errors.record(DeviceError {
+            kind: DeviceErrorKind::Validation,
+            message: "first".into(),
+        });
+        assert_eq!(
+            errors.observe_error(&mut first).map(|error| error.message),
+            Some("first".into())
+        );
         assert_eq!(errors.observe_error(&mut first), None);
-        assert_eq!(errors.observe_error(&mut second).as_deref(), Some("first"));
+        assert_eq!(
+            errors.observe_error(&mut second).map(|error| error.message),
+            Some("first".into())
+        );
         assert_eq!(errors.observe_error(&mut second), None);
 
-        errors.record("second".into());
-        assert_eq!(errors.observe_error(&mut second).as_deref(), Some("second"));
-        assert_eq!(errors.observe_error(&mut first).as_deref(), Some("second"));
+        errors.record(DeviceError {
+            kind: DeviceErrorKind::Internal,
+            message: "second".into(),
+        });
+        assert_eq!(
+            errors.observe_error(&mut second).map(|error| error.message),
+            Some("second".into())
+        );
+        assert_eq!(
+            errors.observe_error(&mut first).map(|error| error.message),
+            Some("second".into())
+        );
         assert_eq!(errors.observe_error(&mut first), None);
         assert_eq!(errors.observe_error(&mut second), None);
     }
@@ -951,23 +997,44 @@ mod tests {
     #[test]
     fn device_errors_coalesce_and_new_observers_see_latest() {
         let errors = DeviceErrorState::default();
-        errors.record("older".into());
-        errors.record("latest".into());
+        errors.record(DeviceError {
+            kind: DeviceErrorKind::Validation,
+            message: "older".into(),
+        });
+        errors.record(DeviceError {
+            kind: DeviceErrorKind::Validation,
+            message: "latest".into(),
+        });
         let mut generation = 0;
         assert_eq!(
-            errors.observe_error(&mut generation).as_deref(),
-            Some("latest")
+            errors
+                .observe_error(&mut generation)
+                .map(|error| error.message),
+            Some("latest".into())
         );
         assert_eq!(errors.observe_error(&mut generation), None);
 
         let replacement = DeviceErrorState::default();
-        replacement.record("replacement".into());
+        replacement.record(DeviceError {
+            kind: DeviceErrorKind::Validation,
+            message: "replacement".into(),
+        });
         generation = 0;
         assert_eq!(
-            replacement.observe_error(&mut generation).as_deref(),
-            Some("replacement")
+            replacement
+                .observe_error(&mut generation)
+                .map(|error| error.message),
+            Some("replacement".into())
         );
         assert_eq!(replacement.observe_error(&mut generation), None);
+    }
+
+    #[test]
+    fn recovery_requests_make_device_lost_visible_to_renderers() {
+        let errors = DeviceErrorState::default();
+        assert!(!errors.device_lost());
+        errors.request_recovery();
+        assert!(errors.device_lost());
     }
 
     fn adapter_info(device_type: wgpu::DeviceType, vendor: u32, device: u32) -> wgpu::AdapterInfo {
