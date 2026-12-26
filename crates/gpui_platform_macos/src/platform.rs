@@ -36,8 +36,9 @@ use objc2_app_kit::{
     NSAppearanceNameVibrantLight, NSApplication, NSApplicationActivationPolicy,
     NSApplicationOcclusionState, NSControlStateValueOn, NSCursor, NSDocumentController,
     NSEventModifierFlags, NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel,
-    NSSavePanel, NSScroller, NSScrollerStyle, NSWorkspace, NSWorkspaceDidWakeNotification,
-    NSWorkspaceScreensDidWakeNotification, NSWorkspaceWillSleepNotification,
+    NSSavePanel, NSScroller, NSScrollerStyle, NSWindow, NSWorkspace,
+    NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification,
+    NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
     NSActivityOptions, NSArray, NSBundle, NSError, NSInteger, NSProcessInfo, NSString, NSURL,
@@ -280,6 +281,27 @@ fn native_activation_policy(policy: ActivationPolicy) -> NSApplicationActivation
     match policy {
         ActivationPolicy::Regular => NSApplicationActivationPolicy::Regular,
         ActivationPolicy::Accessory => NSApplicationActivationPolicy::Accessory,
+    }
+}
+
+/// A modeless panel cannot take input from a GPUI dialog's AppKit modal session.
+/// Keep the session running and present the panel as a sheet on that dialog.
+fn begin_path_panel(
+    panel: &NSSavePanel,
+    owner: Option<&NSWindow>,
+    handler: &block2::DynBlock<dyn Fn(NSModalResponse)>,
+) {
+    // Panel creation is deferred and can re-enter AppKit. Never redirect a
+    // request to a new dialog or queue it behind another sheet.
+    let current = NSApplication::sharedApplication(panel.mtm()).modalWindow();
+    match (owner, current.as_deref()) {
+        (None, None) => panel.beginWithCompletionHandler(handler),
+        (Some(window), Some(active))
+            if window == active && window.isVisible() && window.attachedSheet().is_none() =>
+        {
+            panel.beginSheetModalForWindow_completionHandler(window, handler);
+        }
+        _ => handler.call((objc2_app_kit::NSModalResponseCancel,)),
     }
 }
 
@@ -929,6 +951,7 @@ impl Platform for MacPlatform {
         options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
         let (done_tx, done_rx) = oneshot::channel();
+        let owner = NSApplication::sharedApplication(self.1).modalWindow();
         self.foreground_executor()
             .spawn(async move {
                 // AppKit can return nil despite the nonnull annotation used by objc2's
@@ -974,7 +997,7 @@ impl Platform for MacPlatform {
                     panel.setPrompt(Some(&NSString::from_str(prompt.as_str())));
                 }
 
-                panel.beginWithCompletionHandler(&handler);
+                begin_path_panel(&panel, owner.as_deref(), &handler);
             })
             .detach();
         done_rx
@@ -988,6 +1011,7 @@ impl Platform for MacPlatform {
         let url = NSURL::from_directory_path(directory);
         let suggested_name = suggested_name.map(NSString::from_str);
         let (done_tx, done_rx) = oneshot::channel();
+        let owner = NSApplication::sharedApplication(self.1).modalWindow();
         self.foreground_executor()
             .spawn(async move {
                 // Like openPanel, savePanel may return nil despite its nonnull annotation.
@@ -1054,7 +1078,7 @@ impl Platform for MacPlatform {
                     }
                 });
 
-                panel.beginWithCompletionHandler(&handler);
+                begin_path_panel(&panel, owner.as_deref(), &handler);
             })
             .detach();
 

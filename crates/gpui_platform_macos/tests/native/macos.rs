@@ -377,3 +377,104 @@ async fn appkit_preserves_utf16_ranges_and_unmarks_without_a_commit(cx: &mut Asy
         "unmark must not also commit text"
     );
 }
+
+/// Wait for the real panel to accept keyboard input before inspecting its owner.
+/// AppKit may finish presenting it asynchronously through the file panel service.
+async fn cancel_file_panel<T>(
+    show: impl FnOnce() -> T,
+) -> (Option<Retained<objc2_app_kit::NSWindow>>, T) {
+    use objc2_app_kit::{NSSavePanel, NSWindowDidBecomeKeyNotification};
+
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    let center = NSNotificationCenter::defaultCenter();
+    let (send, mut received) = mpsc::unbounded();
+    let block = RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+        let _ = send.unbounded_send(());
+    });
+    // SAFETY: The notification is available on supported systems. The copied
+    // block only signals the channel, leaving all AppKit work on the main thread.
+    let observer = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(NSWindowDidBecomeKeyNotification),
+            None,
+            None,
+            &block,
+        )
+    };
+    let result = show();
+    let panel = loop {
+        received.next().await.unwrap();
+        if let Some(panel) = app
+            .keyWindow()
+            .and_then(|window| window.downcast::<NSSavePanel>().ok())
+        {
+            break panel;
+        }
+    };
+    // SAFETY: The registration belongs to this center.
+    unsafe { center.removeObserver(observer.as_ref()) };
+    let parent = panel.sheetParent();
+    // SAFETY: Both open and save panels accept a nil sender for cancel.
+    unsafe { panel.cancel(None) };
+    (parent, result)
+}
+
+async fn open_modal_dialog(cx: &mut AsyncApp) -> WindowHandle<EmptyView> {
+    let _workspace = open_window(true, cx).await;
+    let options = WindowOptions {
+        kind: gpui::WindowKind::Dialog,
+        show: true,
+        focus: true,
+        ..crate::desktop::window_options()
+    };
+    cx.open_window(options, |_, cx| cx.new(|_| EmptyView))
+        .await
+        .unwrap()
+}
+
+#[test(window_manager)]
+async fn concealed_dialog_cancels_a_pending_save_panel(cx: &mut AsyncApp) {
+    let dialog = open_modal_dialog(cx).await;
+    let directory = std::env::temp_dir();
+    let result = dialog
+        .update(cx, |_, window, cx| {
+            let result = cx.prompt_for_new_path(&directory, None);
+            assert!(window.set_concealed(true));
+            result
+        })
+        .unwrap();
+    assert!(result.await.unwrap().unwrap().is_none());
+}
+
+#[test(window_manager)]
+async fn open_panel_is_a_sheet_on_the_modal_dialog(cx: &mut AsyncApp) {
+    let dialog = open_modal_dialog(cx).await;
+    let owner = dialog
+        .update(cx, |_, window, _| native_view(window).window().unwrap())
+        .unwrap();
+    let (parent, result) = cancel_file_panel(|| {
+        cx.update(|cx| {
+            cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: None,
+            })
+        })
+    })
+    .await;
+    assert_eq!(parent.as_deref(), Some(&*owner));
+    assert!(result.await.unwrap().unwrap().is_none());
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    assert_eq!(app.modalWindow().as_deref(), Some(&*owner));
+}
+
+#[test(window_manager)]
+async fn save_panel_stays_standalone_without_a_modal_dialog(cx: &mut AsyncApp) {
+    let _workspace = open_window(true, cx).await;
+    let (parent, result) =
+        cancel_file_panel(|| cx.update(|cx| cx.prompt_for_new_path(&std::env::temp_dir(), None)))
+            .await;
+    assert!(parent.is_none());
+    assert!(result.await.unwrap().unwrap().is_none());
+}
