@@ -267,3 +267,17 @@ Validated on Linux x86_64 with `CARGO_NET_GIT_FETCH_WITH_CLI=true cargo check --
 Merged `zed-industries/gpui@9b5c8f97` into the `nyaterm` series while retaining the synchronous window, clipboard, IME, hit-test, renderer and test-harness adaptations used by NyaTerm. The original tip is retained at `backup/nyaterm-sync-20261226-61e7a86097de`.
 
 Linux x86_64, Rust 1.100.1: `cargo test --lib -p gpui -p gpui_platform_linux -p gpui_renderer_wgpu -p gpui_scheduler --features gpui/test-support,gpui_platform_linux/test-support` passed with 1029, 102, 59 and 70 tests. Windows, macOS and Wayland native runtime checks remain CI-only.
+
+## X11 keyboard recovery after input-device re-enumeration (#1644, 2026-12-26)
+
+Handle keyboard-related XInput hierarchy changes with a debounced XKB state
+rebuild and bounded retry backoff. Preserve the last valid keyboard state while
+devices settle, invalidate the XIM connection after recovery, clear stale
+composition state, and retain pointer state when a transient device query is
+empty. Added hierarchy and retry-policy unit coverage.
+
+Validated with `cargo fmt --all -- --check`, `cargo clippy -p
+gpui_platform_linux --all-targets -- -D warnings`, and `cargo test -p
+gpui_platform_linux` on Linux x86_64. NyaTerm was launched under Xvfb and kept
+running while an Xvfb slave keyboard was disabled and re-enabled. Physical USB
+hotplug and suspend/resume validation remains required on an affected X11 host.
