@@ -233,3 +233,9 @@ RedrawWindow calls only. Unknown lock state allows rendering.
 Two policy tests passed on Linux and Windows GNU x64 all-targets cargo
 check passed including the synthetic power and WTS message test. Native
 Windows startup, RDP and S0 DWM power measurements remain outstanding.
+
+## Secret-field IME composition (#1640, 2026-12-26)
+
+Add `accepts_ime_composition` as a separate input capability. Masked fields keep ordinary text, paste and submit behavior while refusing IME composition. Windows cancels an in-flight composition before detaching the context. Wayland, X11 and macOS apply the same policy, with X11 evaluating the focused handler for each key event so focus transitions do not leave the connection-wide XIM gate stale.
+
+Validated on Linux x86_64 with `CARGO_NET_GIT_FETCH_WITH_CLI=true cargo check --locked -p gpui -p gpui_platform -p gpui_platform_linux -p gpui_renderer_wgpu`. Native Windows, macOS and IME behavior still require platform smoke tests.
