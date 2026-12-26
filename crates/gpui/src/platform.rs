@@ -1548,6 +1548,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn window_controls(&self) -> WindowControls {
         WindowControls::default()
     }
+    /// Whether the platform has delivered an authoritative window capability
+    /// set for this window. Backends without a capability event report true.
+    fn window_controls_confirmed(&self) -> bool {
+        true
+    }
     fn start_window_move(&self) {}
     fn start_window_resize(&self, _edge: ResizeEdge) {}
     fn can_start_external_drag(&self) -> bool {

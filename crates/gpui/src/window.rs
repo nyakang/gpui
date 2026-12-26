@@ -3478,6 +3478,12 @@ impl Window {
         self.platform_window.window_controls()
     }
 
+    /// Whether the platform has delivered an authoritative window capability
+    /// set for this window.
+    pub fn window_controls_confirmed(&self) -> bool {
+        self.platform_window.window_controls_confirmed()
+    }
+
     /// Updates the window's title at the platform level.
     pub fn set_window_title(&mut self, title: &str) {
         self.platform_window.set_title(title);

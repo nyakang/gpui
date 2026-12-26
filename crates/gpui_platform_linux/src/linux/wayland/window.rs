@@ -151,6 +151,7 @@ pub(super) struct WaylandWindowState {
     resize_throttle: bool,
     in_progress_window_controls: Option<WindowControls>,
     window_controls: WindowControls,
+    window_controls_confirmed: bool,
     client_inset: Option<Pixels>,
     client_corner_radii: Corners<Pixels>,
     accesskit_adapter: Option<accesskit_unix::Adapter>,
@@ -713,6 +714,7 @@ impl WaylandWindowState {
             pending_frame_callback: None,
             in_progress_window_controls: None,
             window_controls: WindowControls::default(),
+            window_controls_confirmed: false,
             client_inset: None,
             client_corner_radii: Corners::default(),
             accesskit_adapter: None,
@@ -1231,6 +1233,7 @@ impl WaylandWindowStatePtr {
                 let mut state = self.state.borrow_mut();
                 if let Some(window_controls) = state.in_progress_window_controls.take() {
                     state.window_controls = window_controls;
+                    state.window_controls_confirmed = true;
 
                     drop(state);
                     let mut callbacks = self.callbacks.borrow_mut();
@@ -2369,6 +2372,10 @@ impl PlatformWindow for WaylandWindow {
 
     fn window_controls(&self) -> WindowControls {
         self.borrow().window_controls
+    }
+
+    fn window_controls_confirmed(&self) -> bool {
+        self.borrow().window_controls_confirmed
     }
 
     fn set_client_inset(&self, inset: Pixels) {
