@@ -187,11 +187,14 @@ Added a disabled-owner regression test. Windows GNU cross-check with tests
 (`cargo +stable check --target x86_64-pc-windows-gnu -p gpui_platform_windows --tests`),
 scoped rustfmt and release note checks passed on Linux. Native execution pending.
 
-## Linux dialog concealment
+## Wayland capability confirmation (#1398)
 
-On top of 00779571, restore xdg_toplevel attributes and wait for configure
-before presenting a withdrawn window again. Only toplevels support withdrawal.
-Validation on Linux includes the gpui_platform_linux library suite.
+Expose whether an xdg toplevel has received and applied its
+`wm_capabilities` event. NyaTerm uses this to keep minimize controls disabled
+while an older compositor has not advertised its capabilities. `cargo check -p
+gpui -p gpui_platform --lib` passed on Linux. The Linux platform test target
+was compiled, but its existing `is_within_click_distance` test references a
+missing helper unrelated to this patch.
 
 ## Window content override
 
@@ -206,6 +209,11 @@ under Xvfb using WAYLAND_DEBUG. Both cycles detached the buffer and left the
 output, then attached a fresh non-null buffer and entered the output again.
 The first-frame override regression passed with the GPUI library suite (850
 passed), Linux platform tests (94 passed), and Windows GNU test cross-check.
+
+## Linux dialog concealment
+
+On top of 00779571, restore xdg_toplevel attributes and wait for configure
+before presenting a withdrawn window again. Only toplevels support withdrawal.
 
 ## Concealed macOS dialogs
 
