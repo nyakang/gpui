@@ -548,6 +548,20 @@ impl PlatformWindow for TestWindow {
         }
     }
 
+    fn set_pointer_lock(&self, enabled: bool) -> anyhow::Result<()> {
+        let mut state = self.0.lock();
+        anyhow::ensure!(
+            !enabled || state.is_active,
+            "pointer lock requires keyboard focus"
+        );
+        state.pointer_locked = enabled;
+        Ok(())
+    }
+
+    fn is_pointer_locked(&self) -> bool {
+        self.0.lock().pointer_locked
+    }
+
     fn is_active(&self) -> bool {
         self.0.lock().is_active
     }

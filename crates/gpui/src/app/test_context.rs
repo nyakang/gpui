@@ -959,6 +959,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn pointer_lock_requires_an_active_window_and_releases_on_blur(cx: &mut TestAppContext) {
+        let mut visual = cx.add_empty_window();
+        visual.update(|window, _| window.activate_window());
+        visual.run_until_parked();
+        visual.update(|window, _| {
+            window.set_pointer_lock(true).unwrap();
+            assert!(window.is_pointer_locked());
+            window.set_pointer_lock(false).unwrap();
+            assert!(!window.is_pointer_locked());
+            window.set_pointer_lock(true).unwrap();
+        });
+        visual.deactivate_window();
+        visual.update(|window, _| {
+            assert!(!window.is_pointer_locked());
+            assert!(window.set_pointer_lock(true).is_err());
+            window.set_pointer_lock(false).unwrap();
+        });
+    }
+
+    #[gpui::test]
     fn test_window_lookup_during_update(cx: &mut TestAppContext) {
         let window = cx.add_window(|_, _| crate::EmptyView);
         let visual = crate::VisualTestContext::from_window(window.into(), cx);

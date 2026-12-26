@@ -1,5 +1,15 @@
 # NyaTerm standalone GPUI fork
 
+## Test window pointer lock
+
+Restore the TestWindow pointer lock methods lost during upstream synchronization.
+Use the window's active state to gate acquisition and the existing blur handler
+to revoke ownership. This lets NyaTerm exercise SPICE capture and release on
+the headless test platform. Native backends are unchanged.
+
+On Linux x86_64 the new test failed before the fix and passed across 20 seeds
+afterwards. All 35 GPUI test context tests and the release notes check passed.
+
 ## macOS modal file panels (NyaTerm #1609)
 
 In f1878477, present open and save panels as sheets on the active modal
