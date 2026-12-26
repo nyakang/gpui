@@ -196,7 +196,7 @@ pub trait Scheduler: Send + Sync {
 
 impl dyn Scheduler {
     /// Without `test-support`, there is no `TestScheduler` to run on.
-    pub(crate) fn is_test(&self) -> bool {
+    pub fn is_test(&self) -> bool {
         cfg_select! {
             any(test, feature = "test-support") => self.as_test().is_some(),
             _ => false,
