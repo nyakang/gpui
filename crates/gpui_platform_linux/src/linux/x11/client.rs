@@ -643,10 +643,7 @@ impl X11Client {
             else {
                 let attempt = state.keyboard_recovery_attempt;
                 state.keyboard_recovery_attempt = attempt.saturating_add(1);
-                let retry = KEYBOARD_RECOVERY_RETRY_DELAYS
-                    .get(attempt.min(KEYBOARD_RECOVERY_RETRY_DELAYS.len() - 1))
-                    .copied()
-                    .unwrap_or(Duration::from_secs(5));
+                let retry = keyboard_recovery_retry_delay(attempt);
                 log::warn!(
                     "X11 keyboard state is not ready, retrying recovery in {} ms",
                     retry.as_millis()
@@ -2622,6 +2619,10 @@ fn keyboard_hierarchy_changed(infos: &[xinput::HierarchyInfo]) -> bool {
     })
 }
 
+fn keyboard_recovery_retry_delay(attempt: usize) -> Duration {
+    KEYBOARD_RECOVERY_RETRY_DELAYS[attempt.min(KEYBOARD_RECOVERY_RETRY_DELAYS.len() - 1)]
+}
+
 fn scroll_data_to_axis_state(
     data: &xinput::DeviceClassDataScroll,
     old_axis_state_with_valid_scroll_value: Option<&ScrollAxisState>,
@@ -3036,8 +3037,7 @@ mod tests {
             Some(Duration::from_secs(5))
         );
         assert_eq!(
-            KEYBOARD_RECOVERY_RETRY_DELAYS
-                [usize::MAX.min(KEYBOARD_RECOVERY_RETRY_DELAYS.len() - 1)],
+            keyboard_recovery_retry_delay(usize::MAX),
             Duration::from_secs(5)
         );
     }
