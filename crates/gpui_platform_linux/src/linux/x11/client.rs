@@ -8,6 +8,7 @@ use ashpd::WindowIdentifier;
 use calloop::{
     LoopHandle, RegistrationToken,
     generic::{FdWrapper, Generic},
+    timer::{TimeoutAction, Timer},
 };
 use core::str;
 use gpui::{Capslock, ClipboardKind, GraphicalEnvironment};
@@ -87,6 +88,17 @@ pub(crate) const XINPUT_ALL_DEVICES: xinput::DeviceId = 0;
 pub(crate) const XINPUT_ALL_DEVICE_GROUPS: xinput::DeviceId = 1;
 
 const GPUI_X11_SCALE_FACTOR_ENV: &str = "GPUI_X11_SCALE_FACTOR";
+
+const KEYBOARD_RECOVERY_DEBOUNCE: Duration = Duration::from_millis(200);
+const KEYBOARD_RECOVERY_RETRY_DELAYS: [Duration; 5] = [
+    Duration::from_millis(100),
+    Duration::from_millis(300),
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+    Duration::from_secs(5),
+];
+const KEYBOARD_HIERARCHY_FLAGS: u32 =
+    (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7);
 
 pub(crate) struct WindowRef {
     window: X11WindowStatePtr,
@@ -197,6 +209,8 @@ pub(crate) struct X11ClientState {
     /// Long-lived sources this client registered on the loop, removed when its
     /// [`X11Connection`] drops.
     registrations: Vec<RegistrationToken>,
+    keyboard_recovery_timer: Option<(RegistrationToken, Instant)>,
+    keyboard_recovery_attempt: usize,
     /// The environment this connection was made in, without its activation token.
     graphical_environment: GraphicalEnvironment,
 
@@ -357,6 +371,7 @@ impl Drop for X11Connection {
     fn drop(&mut self) {
         let mut state = self.0.0.borrow_mut();
         state.stop_xim_timer();
+        state.stop_keyboard_recovery_timer();
         state.common.borrow_mut().after_runnable = None;
         for token in std::mem::take(&mut state.registrations) {
             state.loop_handle.remove(token);
@@ -494,15 +509,8 @@ impl X11Connection {
 
         let xkb_context = new_xkb_context()?;
         let xkb_device_id = xkbc::x11::get_core_keyboard_device_id(&xcb_connection);
-        let xkb_state = {
-            let xkb_keymap = xkbc::x11::keymap_new_from_device(
-                &xkb_context,
-                &xcb_connection,
-                xkb_device_id,
-                xkbc::KEYMAP_COMPILE_NO_FLAGS,
-            );
-            xkbc::x11::state_new_from_device(&xkb_keymap, &xcb_connection, xkb_device_id)
-        };
+        let xkb_state = xkb_state_from_device(&xkb_context, &xcb_connection, xkb_device_id)
+            .context("Failed to initialize XKB keyboard state")?;
         let compose_state = get_xkb_compose_state(&xkb_context);
         let layout_idx = xkb_state.serialize_layout(STATE_LAYOUT_EFFECTIVE);
         let layout_name = xkb_state
@@ -531,6 +539,8 @@ impl X11Connection {
             RefCell::new(X11ClientState {
                 this: X11ClientStatePtr(this.clone()),
                 registrations: Vec::new(),
+                keyboard_recovery_timer: None,
+                keyboard_recovery_attempt: 0,
                 graphical_environment: GraphicalEnvironment {
                     activation_token: None,
                     ..environment.clone()
@@ -599,6 +609,74 @@ impl X11Connection {
 pub(crate) struct X11Client(pub(crate) Rc<RefCell<X11ClientState>>);
 
 impl X11Client {
+    fn schedule_keyboard_recovery(&self, delay: Duration) {
+        let mut state = self.0.borrow_mut();
+        let when = Instant::now() + delay;
+        if state
+            .keyboard_recovery_timer
+            .is_some_and(|(_, scheduled)| scheduled <= when)
+        {
+            return;
+        }
+        state.stop_keyboard_recovery_timer();
+        let this = state.this.clone();
+        match state
+            .loop_handle
+            .insert_source(Timer::from_deadline(when), move |_, _, _| {
+                if let Some(client) = this.get_client() {
+                    client.0.borrow_mut().keyboard_recovery_timer = None;
+                    client.service_keyboard_recovery();
+                }
+                TimeoutAction::Drop
+            }) {
+            Ok(token) => state.keyboard_recovery_timer = Some((token, when)),
+            Err(error) => log::error!("Failed to schedule X11 keyboard recovery: {error:?}"),
+        }
+    }
+
+    fn service_keyboard_recovery(&self) {
+        let recovered = {
+            let mut state = self.0.borrow_mut();
+            let device_id = xkbc::x11::get_core_keyboard_device_id(&state.xcb_connection);
+            let Some(xkb_state) =
+                xkb_state_from_device(&state.xkb_context, &state.xcb_connection, device_id)
+            else {
+                let attempt = state.keyboard_recovery_attempt;
+                state.keyboard_recovery_attempt = attempt.saturating_add(1);
+                let retry = KEYBOARD_RECOVERY_RETRY_DELAYS
+                    .get(attempt.min(KEYBOARD_RECOVERY_RETRY_DELAYS.len() - 1))
+                    .copied()
+                    .unwrap_or(Duration::from_secs(5));
+                log::warn!(
+                    "X11 keyboard state is not ready, retrying recovery in {} ms",
+                    retry.as_millis()
+                );
+                drop(state);
+                self.schedule_keyboard_recovery(retry);
+                return;
+            };
+
+            state.xkb_device_id = device_id;
+            state.xkb = xkb_state;
+            state.keyboard_recovery_attempt = 0;
+            state
+                .xim
+                .invalidate("keyboard-device-hierarchy", Instant::now());
+            if let Some(compose_state) = state.compose_state.as_mut() {
+                compose_state.reset();
+            }
+            state.pre_edit_text.take();
+            state.composing = false;
+            true
+        };
+
+        if recovered {
+            self.clear_xim_composition();
+            self.handle_keyboard_layout_change();
+            self.schedule_xim();
+        }
+    }
+
     fn register_sources(
         &self,
         handle: &LoopHandle<'static, ()>,
@@ -1119,23 +1197,25 @@ impl X11Client {
                 window.handle_ime(ImeInput::DeleteText);
             }
             Event::XkbNewKeyboardNotify(_) | Event::XkbMapNotify(_) => {
-                let mut state = self.0.borrow_mut();
-                let xkb_state = {
-                    let xkb_keymap = xkbc::x11::keymap_new_from_device(
-                        &state.xkb_context,
-                        &state.xcb_connection,
-                        state.xkb_device_id,
-                        xkbc::KEYMAP_COMPILE_NO_FLAGS,
-                    );
-                    xkbc::x11::state_new_from_device(
-                        &xkb_keymap,
-                        &state.xcb_connection,
-                        state.xkb_device_id,
-                    )
+                let refreshed = {
+                    let mut state = self.0.borrow_mut();
+                    let device_id = xkbc::x11::get_core_keyboard_device_id(&state.xcb_connection);
+                    let xkb_state =
+                        xkb_state_from_device(&state.xkb_context, &state.xcb_connection, device_id);
+                    if let Some(xkb_state) = xkb_state {
+                        state.xkb_device_id = device_id;
+                        state.xkb = xkb_state;
+                        true
+                    } else {
+                        state.keyboard_recovery_attempt = 0;
+                        false
+                    }
                 };
-                state.xkb = xkb_state;
-                drop(state);
-                self.handle_keyboard_layout_change();
+                if refreshed {
+                    self.handle_keyboard_layout_change();
+                } else {
+                    self.schedule_keyboard_recovery(KEYBOARD_RECOVERY_DEBOUNCE);
+                }
             }
             Event::XkbStateNotify(event) => {
                 let mut state = self.0.borrow_mut();
@@ -1478,6 +1558,7 @@ impl X11Client {
                 window.set_hovered(false);
             }
             Event::XinputHierarchy(event) => {
+                let keyboard_changed = keyboard_hierarchy_changed(&event.infos);
                 let mut state = self.0.borrow_mut();
                 let unlocked_window = state.cancel_pointer_lock();
                 // Temporarily use `state.pointer_device_states` to only store pointers that still have valid scroll values.
@@ -1493,10 +1574,16 @@ impl X11Client {
                 ) {
                     state.pointer_device_states = pointer_device_states;
                 }
+                if keyboard_changed {
+                    state.keyboard_recovery_attempt = 0;
+                }
                 drop(state);
                 if let Some(window) = unlocked_window.and_then(|window| self.get_window(window)) {
                     window
                         .handle_input(PlatformInput::PointerLock(gpui::PointerLockEvent::Unlocked));
+                }
+                if keyboard_changed {
+                    self.schedule_keyboard_recovery(KEYBOARD_RECOVERY_DEBOUNCE);
                 }
             }
             Event::XinputDeviceChanged(event) => {
@@ -1950,6 +2037,12 @@ impl X11Client {
 }
 
 impl X11ClientState {
+    fn stop_keyboard_recovery_timer(&mut self) {
+        if let Some((token, _)) = self.keyboard_recovery_timer.take() {
+            self.loop_handle.remove(token);
+        }
+    }
+
     fn update_refresh_loop(&mut self, x_window: xproto::Window) {
         let Some(window_ref) = self.windows.get_mut(&x_window) else {
             return;
@@ -2489,14 +2582,44 @@ fn current_pointer_device_states(
             }),
     );
     if pointer_device_states.is_empty() {
-        log::error!("Found no xinput mouse pointers.");
+        log::warn!("Found no xinput mouse pointers, keeping the previous device state.");
+        return None;
     }
     Some(pointer_device_states)
+}
+
+fn xkb_state_from_device(
+    context: &xkbc::Context,
+    connection: &XCBConnection,
+    device_id: i32,
+) -> Option<xkbc::State> {
+    let keymap = xkbc::x11::keymap_new_from_device(
+        context,
+        connection,
+        device_id,
+        xkbc::KEYMAP_COMPILE_NO_FLAGS,
+    );
+    if keymap.get_raw_ptr().is_null() {
+        return None;
+    }
+
+    let state = xkbc::x11::state_new_from_device(&keymap, connection, device_id);
+    (!state.get_raw_ptr().is_null()).then_some(state)
 }
 
 /// Returns true if the device is a pointer device. Does not include pointer device groups.
 fn is_pointer_device(type_: xinput::DeviceType) -> bool {
     type_ == xinput::DeviceType::SLAVE_POINTER
+}
+
+fn is_keyboard_device(type_: xinput::DeviceType) -> bool {
+    type_ == xinput::DeviceType::MASTER_KEYBOARD || type_ == xinput::DeviceType::SLAVE_KEYBOARD
+}
+
+fn keyboard_hierarchy_changed(infos: &[xinput::HierarchyInfo]) -> bool {
+    infos.iter().any(|info| {
+        is_keyboard_device(info.type_) && u32::from(info.flags) & KEYBOARD_HIERARCHY_FLAGS != 0
+    })
 }
 
 fn scroll_data_to_axis_state(
@@ -2885,6 +3008,39 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_hierarchy_change_is_limited_to_keyboard_devices() {
+        let mut pointer = xinput::HierarchyInfo {
+            type_: xinput::DeviceType::SLAVE_POINTER,
+            flags: xinput::HierarchyMask::SLAVE_ADDED,
+            ..Default::default()
+        };
+        assert!(!keyboard_hierarchy_changed(&[pointer]));
+
+        pointer.type_ = xinput::DeviceType::SLAVE_KEYBOARD;
+        assert!(keyboard_hierarchy_changed(&[pointer]));
+
+        pointer.flags = xinput::HierarchyMask::DEVICE_DISABLED;
+        assert!(keyboard_hierarchy_changed(&[pointer]));
+    }
+
+    #[test]
+    fn keyboard_recovery_retry_schedule_is_bounded() {
+        assert_eq!(
+            KEYBOARD_RECOVERY_RETRY_DELAYS[0],
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            KEYBOARD_RECOVERY_RETRY_DELAYS.last().copied(),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            KEYBOARD_RECOVERY_RETRY_DELAYS
+                [usize::MAX.min(KEYBOARD_RECOVERY_RETRY_DELAYS.len() - 1)],
+            Duration::from_secs(5)
+        );
+    }
 
     #[test]
     fn fractional_scroll_at_large_valuator_positions() {

@@ -60,6 +60,12 @@ impl XimRuntime {
         );
     }
 
+    pub(super) fn invalidate(&mut self, category: &'static str, now: Instant) {
+        if self.configured && self.client.is_some() {
+            self.fail(category, now);
+        }
+    }
+
     pub(super) fn focus(&mut self, window: Option<xproto::Window>) {
         self.handler.set_focus(window);
         self.dirty = true;
