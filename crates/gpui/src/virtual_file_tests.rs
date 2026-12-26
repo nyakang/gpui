@@ -63,7 +63,9 @@ fn virtual_resolver_runs_once_only_at_promotion_and_never_requests_content(
             let opens = opens.clone();
             move |_, _| DragView { resolutions, opens }
         });
-        cx.test_window(window.into())
+        cx.platform()
+            .window(window.into())
+            .unwrap()
             .set_start_external_drag_result(false);
         cx.update_window(window.into(), |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -117,7 +119,9 @@ fn virtual_resolver_runs_once_only_at_promotion_and_never_requests_content(
         assert_eq!(resolutions.get(), usize::from(promote));
         assert_eq!(opens.load(Ordering::SeqCst), 0);
         assert_eq!(
-            cx.test_window(window.into())
+            cx.platform()
+                .window(window.into())
+                .unwrap()
                 .external_drag_virtual_names()
                 .len(),
             usize::from(promote)

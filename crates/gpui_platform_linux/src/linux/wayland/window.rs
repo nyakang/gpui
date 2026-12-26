@@ -1088,6 +1088,7 @@ impl WaylandWindowStatePtr {
             return;
         };
         request_frame_callback(RequestFrameOptions {
+            bypass_inactive_throttling: false,
             force_render,
             require_presentation,
             signal_at,
@@ -2231,13 +2232,17 @@ impl PlatformWindow for WaylandWindow {
         self.0.schedule_frame();
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<gpui::BgraImage> {
-        self.borrow_mut()
+        use anyhow::Context as _;
+
+        let mut state = self.borrow_mut();
+        let background = state.background_appearance;
+        state
             .renderer
             .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("Wayland window renderer was released"))?
-            .render_to_image(scene)
+            .context("the window's renderer was dropped")?
+            .render_to_image(scene, background)
     }
 
     fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {

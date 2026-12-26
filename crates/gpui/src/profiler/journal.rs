@@ -832,16 +832,16 @@ pub(crate) fn install_test_foreground_journal(
     )
 }
 
-/// An executor on a fresh test scheduler, for tests without an app, with the
-/// scheduler's clock, which only moves when the test advances it.
+/// An executor for tests without an app, with its scheduler's clock, which only
+/// moves when the test advances it. Its runtime is gone, so it can't run tasks.
 #[cfg(test)]
 pub(crate) fn test_executor() -> (
     gpui_scheduler::BackgroundExecutor,
     Arc<gpui_scheduler::TestClock>,
 ) {
-    let scheduler = Arc::new(gpui_scheduler::TestScheduler::new(Default::default()));
-    let clock = scheduler.clock();
-    (gpui_scheduler::BackgroundExecutor::new(scheduler), clock)
+    let runtime = gpui_scheduler::TestRuntime::new(Default::default());
+    let scheduler = runtime.scheduler();
+    (scheduler.background(), scheduler.clock())
 }
 
 #[cfg(test)]
@@ -1761,7 +1761,7 @@ mod tests {
     fn wake_rechecks_native_visibility(cx: &mut crate::TestAppContext) {
         use crate::PlatformWindow as _;
         let handle = cx.add_window(|_, _| crate::Empty);
-        let platform = cx.test_window(handle.into());
+        let platform = cx.platform().expect_window(handle.into());
         platform.on_visibility_change(Box::new(|_| {}));
         platform.simulate_visibility_change(WindowVisibility::Hidden);
         handle

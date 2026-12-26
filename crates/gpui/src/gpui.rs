@@ -10,6 +10,7 @@
 #![allow(clippy::type_complexity)] // Not useful, GPUI makes heavy use of callbacks
 
 pub extern crate accesskit;
+pub extern crate gpui_scheduler as scheduler;
 pub extern crate http_client;
 #[cfg(any(test, feature = "test-support"))]
 pub extern crate proptest;
@@ -75,11 +76,10 @@ mod virtual_file;
 #[cfg(test)]
 mod virtual_file_tests;
 mod window;
+mod window_context;
 
 #[cfg(feature = "profiler")]
 mod debug_overlay;
-#[cfg(feature = "profiler")]
-pub use debug_overlay::DebugFrameOverlayMode;
 
 #[cfg(gpui_hot_reload)]
 mod hot_reload;
@@ -92,15 +92,9 @@ pub mod randomized_element_tree;
 mod bench;
 #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
 mod seeds;
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
-pub use seeds::calculate_seeds;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
-#[cfg(any(test, feature = "test-support"))]
-pub use test::{
-    Observation, apply_seed_to_proptest_config, observe, run_test, run_test_once, seed_strategy,
-};
 
 /// Do not touch, here be dragons for use by gpui_macros and such.
 #[doc(hidden)]
@@ -115,16 +109,36 @@ pub mod private {
     pub use serde_json;
 }
 
-pub use queue::{PriorityQueueReceiver, PriorityQueueSender};
-
+// Items from other crates. Re-export them here, not through GPUI's own modules.
 pub use accesskit::{Action as AccessibleAction, Orientation, Role, Toggled};
+pub use anyhow::Result;
+#[cfg(feature = "bench-support")]
+pub use bench_metrics::{BenchMeasurement, CountingAllocator, MetricReport};
+pub use gpui_macros::{
+    Action, AppContext, IntoElement, Render, VisualContext, WindowContext, bench,
+    border_style_methods, box_shadow_style_methods, cursor_style_methods, margin_style_methods,
+    overflow_style_methods, padding_style_methods, position_style_methods, property_test,
+    register_action, test, visibility_style_methods,
+};
+pub use gpui_scheduler::{
+    DedicatedBuilder, DedicatedExecutor, FallibleTask, Instant,
+    LocalExecutor as SchedulerLocalExecutor, Priority, RunnableMeta, Task, ThreadPriority, Timer,
+};
+pub use gpui_shared_string::SharedString;
+pub use gpui_util::arc_cow::ArcCow;
+pub use lyon_path::{FillRule, LineCap, LineJoin, math::Transform};
+#[cfg(not(target_family = "wasm"))]
+pub use pollster::block_on;
+pub use refineable::{Cascade, CascadeSlot, IsEmpty, Refineable};
+
+// Items from GPUI's own modules.
 pub use action::{
     Action, ActionBuildError, NoAction, Unbind, generate_list_of_all_registered_actions,
     is_no_action, is_unbind,
 };
 #[doc(hidden)]
 pub use action::{MacroActionBuilder, MacroActionData};
-pub use anyhow::Result;
+pub(crate) use app::AppCell;
 #[cfg(any(test, feature = "test-support", gpui_leak_detection))]
 pub use app::LeakDetectorSnapshot;
 #[doc(hidden)]
@@ -132,22 +146,18 @@ pub use app::LeakDetectorSnapshot;
 pub use app::SystemWindowTab;
 #[cfg_attr(not(target_os = "macos"), expect(deprecated))]
 pub use app::SystemWindowTabController;
-#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "test-support")))]
 pub use app::VisualTestAppContext;
 pub use app::{
-    AnyDrag, AnyEntity, AnyTooltip, AnyWeakEntity, App, Application, ApplicationHandle, AsyncApp,
-    AsyncWindowContext, Context, CursorHideMode, Entity, EntityId, ExternalDragPayloadSource,
-    GpuiBorrow, InputPreference, KeystrokeEvent, QuitMode, SHUTDOWN_TIMEOUT, WeakEntity,
+    AnyDrag, AnyEntity, AnyTooltip, AnyWeakEntity, App, AppAccessError, Application,
+    ApplicationHandle, AsyncApp, AsyncWindowContext, Context, CursorHideMode, Entity, EntityId,
+    ExternalDragPayloadSource, GpuiBorrow, InputPreference, KeystrokeEvent, QuitMode,
+    SHUTDOWN_TIMEOUT, WeakEntity,
 };
-#[doc(hidden)]
-pub use app::{AppCell, AppRef, AppRefMut};
 #[cfg(feature = "bench-support")]
-pub use app::{
-    BenchAppContext, BenchMeasurement, BenchPlatform, BenchReport, BenchWindowContext,
-    CountingAllocator, MetricReport, bench_platform,
-};
+pub use app::{BenchAppContext, BenchPlatform, BenchReport, BenchWindowContext, bench_platform};
 #[cfg(any(test, feature = "test-support"))]
-pub use app::{HeadlessAppContext, TestApp, TestAppContext, TestAppWindow, VisualTestContext};
+pub use app::{TestAppBuilder, TestAppContext, VisualTestContext};
 pub use asset_cache::{Asset, AssetLogger, Resource, hash};
 pub use assets::{
     AnyImageCache, AssetSource, BgraImage, DefaultImageDecoder, Image, ImageAssetLoader,
@@ -162,6 +172,8 @@ pub use color::{
     linear_color_stop, linear_gradient, opaque_grey, pattern_slash, red, rgb, rgba,
     solid_background, swap_rgba_pa_to_bgra, transparent_black, transparent_white, white, yellow,
 };
+#[cfg(feature = "profiler")]
+pub use debug_overlay::DebugFrameOverlayMode;
 pub use easing::{
     bounce, ease_in_out, ease_out_quint, heartbeat, linear, pulsating_between, quadratic,
 };
@@ -187,29 +199,23 @@ pub use elements::{
     container_query, deferred, div, image_cache, img, list, svg, uniform_list,
 };
 pub use elements::{NativeOverlay, native_overlay};
-pub use executor::{
-    BackgroundExecutor, DedicatedBuilder, DedicatedExecutor, FallibleTask, ForegroundExecutor,
-    Instant, Priority, SchedulerLocalExecutor, SendForegroundExecutor, Task, TaskExt,
-    ThreadPriority, Timer,
-};
+pub use executor::{BackgroundExecutor, ForegroundExecutor, SendForegroundExecutor, TaskExt};
 pub use file_promise::{PromisedFileDescriptor, PromisedFileDragPayload, PromisedFileProvider};
 pub use focus::{FocusHandle, FocusId, WeakFocusHandle};
+#[expect(deprecated)]
+pub use geometry::legacy_angles::{Percentage, percentage};
 pub use geometry::{
     AbsoluteLength, Along, Anchor, Axis, Bounds, BoundsRefinement, Corners, CornersRefinement,
     DefiniteLength, DevicePixels, Edges, EdgesRefinement, GridLocation, GridPlacement, Half,
-    IsZero, Length, Percentage, Pixels, Point, PointRefinement, Radians, Rems, ScaledPixels, Size,
-    SizeRefinement, auto, bounds, percentage, phi, point, px, radians, relative, rems, size,
+    IsZero, Length, Pixels, Point, PointRefinement, Radians, Rems, ScaledPixels, Size,
+    SizeRefinement, auto, bounds, degrees, gradians, phi, point, px, radians, relative, rems, size,
+    turns,
 };
 pub use gestures::{
     GestureKinds, GestureTuning, NullPlatformGestures, OngoingScroll, PlatformGestures,
     ScrollPhysics,
 };
 pub use global::{Global, ReadGlobal, UpdateGlobal};
-pub use gpui_macros::{
-    AppContext, IntoElement, Render, VisualContext, bench, property_test, register_action, test,
-};
-pub use gpui_shared_string::SharedString;
-pub use gpui_util::arc_cow::ArcCow;
 pub use image_format::{ClipboardImagePreferences, ImageFormat, ImageFormatIter};
 pub use input::{ElementInputHandler, EntityInputHandler};
 pub use input_activity::{InputActivity, InputActivityKind};
@@ -229,18 +235,6 @@ pub use virtual_file::{
 };
 pub use window::NativeOverlayInput;
 
-/// A group identifier and its style refinement.
-#[deprecated(
-    since = "0.4.0",
-    note = "use the group styling methods on elements instead"
-)]
-pub struct GroupStyle {
-    /// The identifier for this group.
-    pub group: SharedString,
-    /// The style applied to the group's children.
-    pub style: Box<StyleRefinement>,
-}
-
 pub use interactive::{
     BackGestureEvent, BackGesturePhase, ClickEvent, ExternalDragPayload, ExternalPaths,
     FileDragPaths, FileDropEvent, GestureEvent, InputEvent, KeyDownEvent, KeyEvent, KeyUpEvent,
@@ -254,19 +248,16 @@ pub use keymap::{
     BindingIndex, ContextEntry, KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex,
     KeyContext, Keymap, KeymapVersion,
 };
-pub use path::{
-    FillOptions, FillRule, LineCap, LineJoin, Path, PathBuilder, PathCurve, PathStyle, PathTile,
-    StrokeOptions, Transform,
-};
+pub use path::{FillOptions, Path, PathBuilder, PathCurve, PathStyle, PathTile, StrokeOptions};
 #[cfg_attr(not(target_os = "macos"), expect(deprecated))]
 pub use platform::ActivationPolicy;
+#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+pub use platform::HeadlessRendererFactory;
 #[cfg(any(test, feature = "headless-renderer"))]
 pub use platform::PlatformHeadlessRenderer;
-#[cfg(any(test, feature = "test-support"))]
-pub use platform::TestDispatcher;
 #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
 pub use platform::ThreadedDispatcher;
-#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "test-support")))]
 pub use platform::VisualTestPlatform;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub use platform::WindowingModes;
@@ -274,22 +265,22 @@ pub use platform::WindowingModes;
 pub use platform::layer_shell;
 pub use platform::{
     A11yCallbacks, ActivityGuard, AppLifecyclePhase, AsKeystroke, AtlasEntry, AtlasKey,
-    Autocapitalize, Capslock, ClipboardEntry, ClipboardItem, ClipboardReadError, ClipboardString,
-    CursorStyle, CursorStyleIter, Decorations, DisplayChanges, DisplayEvent, DisplayId,
-    DrawOutcome, DummyKeyboardMapper, FontData, FrameRequestSource, GenericFontFamily,
-    GraphicalEnvironment, HeadlessAtlas, InputHandler, InvalidKeystrokeError,
+    Autocapitalize, Capslock, ClipboardEntry, ClipboardItem, ClipboardKind, ClipboardReadError,
+    ClipboardString, CursorStyle, CursorStyleIter, Decorations, DisplayChanges, DisplayEvent,
+    DisplayId, DrawOutcome, DummyKeyboardMapper, FontData, FrameRequestSource, GenericFontFamily,
+    GraphicalEnvironment, HeadlessAtlas, HeadlessWindows, InputHandler, InvalidKeystrokeError,
     KEYSTROKE_PARSE_EXPECTED_MESSAGE, KeybindingKeystroke, Keystroke, KeystrokeDisplay,
     MAX_BUTTONS_PER_SIDE, Menu, MenuCommandState, MenuItem, Modifiers, NoopTextSystem,
     OperatingSystem, OsAction, OsMenu, PathPromptOptions, Platform, PlatformAtlas, PlatformDisplay,
     PlatformFrameSignal, PlatformInfo, PlatformInputHandler, PlatformKeyboardLayout,
     PlatformKeyboardMapper, PlatformTarget, PlatformTextSystem, PlatformWindow, PowerMode,
-    PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, RunnableMeta, SystemMenuType,
-    SystemNotification, SystemNotificationAction, SystemNotificationResponse, TextInputAction,
-    TextInputConfiguration, TextInputStateChange, TextRenderingMode, ThermalState, Tiling,
-    TitlebarOptions, UTF16Selection, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowButton, WindowButtonLayout, WindowControls, WindowDecorations, WindowInsets, WindowKind,
-    WindowOptions, WindowParams, WindowVisibility, WindowingRequest, get_gamma_correction_ratios,
-    popup, refresh_interval_from_hz,
+    PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, SystemMenuType, SystemNotification,
+    SystemNotificationAction, SystemNotificationResponse, TextInputAction, TextInputConfiguration,
+    TextInputStateChange, TextRenderingMode, ThermalState, Tiling, TitlebarOptions, UTF16Selection,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowButton, WindowButtonLayout,
+    WindowControls, WindowDecorations, WindowInsets, WindowKind, WindowOptions, WindowParams,
+    WindowVisibility, WindowingRequest, get_gamma_correction_ratios, popup,
+    refresh_interval_from_hz,
 };
 #[doc(hidden)]
 pub use platform::{
@@ -302,6 +293,8 @@ pub use platform::{GpuStats, GpuStatsUnsupported};
 pub use platform::{OwnedMenu, OwnedMenuItem, OwnedOsMenu};
 #[doc(inline)]
 pub use platform::{RunnableVariant, TimerResolutionGuard};
+#[cfg(any(test, feature = "test-support"))]
+pub use platform::{TestPlatform, TestWindow};
 pub use profiler::{
     ActionStatistics, ActionTiming, ActiveTiming, GLOBAL_THREAD_TIMINGS, GlobalThreadTimings,
     GuardedTaskTimings, ProfilingCollector, SerializedLocation, SerializedTaskTiming,
@@ -318,13 +311,15 @@ pub use profiler::{
     ViewPhase, ViewTiming, WindowProfiler, hang, histogram_bucket_counts, journal,
     record_frame_event,
 };
-pub use refineable::{Cascade, CascadeSlot, IsEmpty, Refineable};
+pub use queue::{PriorityQueueReceiver, PriorityQueueSender};
 pub use scene::{
     BorderStyle, ContentMask, DrawOrder, HitboxId, MonochromeSprite, NativeViewId, PaddedBool32,
     PaintNativeView, PaintSurface, PaintedPath, PathPaint, PolychromeSprite, Primitive,
     PrimitiveBatch, Quad, Scene, Shadow, SpriteAnimationId, SubpixelSprite, Underline, quad_depth,
     quad_depth_scale,
 };
+#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+pub use seeds::calculate_seeds;
 pub use shared_uri::SharedUri;
 pub use spring::{
     AnimationPhase, Interpolate, SpringAnimation, SpringConfig, SpringPlayback, SpringState,
@@ -336,19 +331,22 @@ pub use style::{
     JustifyItems, JustifySelf, ObjectFit, Overflow, Position, Style, StyleRefinement, TextOverflow,
     TextStyle, TextStyleRefinement, Visibility, WhiteSpace, combine_highlights,
 };
+pub use styled::Styled;
 #[cfg(all(any(feature = "inspector", debug_assertions), not(rust_analyzer)))]
 pub use styled::styled_reflection;
-pub use styled::{
-    Styled, border_style_methods, box_shadow_style_methods, cursor_style_methods,
-    margin_style_methods, overflow_style_methods, padding_style_methods, position_style_methods,
-    visibility_style_methods,
-};
 pub use subscription::Subscription;
 pub use svg_renderer::{
     ParsedSvg, RenderSvgParams, SMOOTH_SVG_SCALE_FACTOR, SvgAlphaMask, SvgRenderer, SvgSize,
     SvgTextFont,
 };
 pub use taffy::{AvailableSpace, LayoutId};
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "test-support")))]
+pub use test::TestForegroundExecutorExt;
+#[cfg(any(test, feature = "test-support"))]
+pub use test::{
+    Observation, TestBackgroundExecutorExt, TestEntityExt, apply_seed_to_proptest_config, observe,
+    run_test, run_test_once, seed_strategy,
+};
 pub use text_system::{
     Boundary, ColorBitmapSupport, ColorGlyphSupport, ColrSupport, DecorationRun, FallbackFontClass,
     Font, FontFaceInfo, FontFallbacks, FontFamilyId, FontFeatureTag, FontFeatures, FontId,
@@ -377,10 +375,25 @@ pub use window::{
     fallback_prompt_renderer, fill, outline, quad,
 };
 
-#[cfg(not(target_family = "wasm"))]
-pub use pollster::block_on;
+pub use window_context::WindowContext;
+
+/// Deprecated: use [`WindowContext`] instead.
+#[deprecated(since = "0.4.0", note = "use `WindowContext` instead")]
+pub use window_context::WindowContext as VisualContext;
 
 use std::{any::Any, future::Future};
+
+/// A group identifier and its style refinement.
+#[deprecated(
+    since = "0.4.0",
+    note = "use the group styling methods on elements instead"
+)]
+pub struct GroupStyle {
+    /// The identifier for this group.
+    pub group: SharedString,
+    /// The style applied to the group's children.
+    pub style: Box<StyleRefinement>,
+}
 
 mod seal {
     /// A mechanism for restricting implementations of a trait to only those in GPUI.
@@ -388,19 +401,40 @@ mod seal {
     pub trait Sealed {}
 }
 
-/// The context trait, allows the different contexts in GPUI to be used
-/// interchangeably for certain operations.
+/// Scoped access to an application. Implement [`Self::read_app`] and
+/// [`Self::update_app`] to use the standard entity, window and global operations.
+/// Window-bound contexts can override [`Self::update_for_entity_creation`] to associate
+/// newly created entities with their window.
 pub trait AppContext {
+    /// Reads the application without starting an update or flushing effects.
+    fn read_app<R>(&self, read: impl FnOnce(&App) -> R) -> R;
+
+    /// Runs an update. Synchronous effects flush when the outermost update ends.
+    fn update_app<R>(&mut self, update: impl FnOnce(&mut App) -> R) -> R;
+
+    /// Runs an update in the creation scope shared by [`Self::new`] and
+    /// [`Self::insert_entity`]. Window contexts also scope nested creations.
+    fn update_for_entity_creation<R>(&mut self, create: impl FnOnce(&mut App) -> R) -> R {
+        self.update_app(create)
+    }
+
     /// Create a new entity in the app context.
     #[expect(
         clippy::wrong_self_convention,
         reason = "`App::new` is an ubiquitous function for creating entities"
     )]
-    fn new<T: 'static>(&mut self, build_entity: impl FnOnce(&mut Context<T>) -> T) -> Entity<T>;
+    fn new<T: 'static>(&mut self, build_entity: impl FnOnce(&mut Context<T>) -> T) -> Entity<T> {
+        self.update_for_entity_creation(|cx| {
+            let reservation = cx.reserve_entity_slot();
+            cx.insert_reserved_entity(reservation, build_entity)
+        })
+    }
 
-    /// Reserve a slot for a entity to be inserted later.
+    /// Reserve a slot for an entity to be inserted later.
     /// The returned [Reservation] allows you to obtain the [EntityId] for the future entity.
-    fn reserve_entity<T: 'static>(&mut self) -> Reservation<T>;
+    fn reserve_entity<T: 'static>(&mut self) -> Reservation<T> {
+        self.update_app(App::reserve_entity_slot)
+    }
 
     /// Insert a new entity in the app context based on a [Reservation] previously obtained from [`reserve_entity`].
     ///
@@ -409,9 +443,11 @@ pub trait AppContext {
         &mut self,
         reservation: Reservation<T>,
         build_entity: impl FnOnce(&mut Context<T>) -> T,
-    ) -> Entity<T>;
+    ) -> Entity<T> {
+        self.update_for_entity_creation(|cx| cx.insert_reserved_entity(reservation, build_entity))
+    }
 
-    /// Update a entity in the app context.
+    /// Update an entity in the app context.
     #[track_caller]
     fn update_entity<T, R>(
         &mut self,
@@ -419,23 +455,27 @@ pub trait AppContext {
         update: impl FnOnce(&mut T, &mut Context<T>) -> R,
     ) -> R
     where
-        T: 'static;
+        T: 'static,
+    {
+        self.update_app(|cx| cx.update_leased_entity(handle, update))
+    }
 
-    /// Update a entity in the app context.
-    fn as_mut<'a, T>(&'a mut self, handle: &Entity<T>) -> GpuiBorrow<'a, T>
-    where
-        T: 'static;
-
-    /// Read a entity from the app context.
+    /// Read an entity from the app context.
     fn read_entity<T, R>(&self, handle: &Entity<T>, read: impl FnOnce(&T, &App) -> R) -> R
     where
-        T: 'static;
+        T: 'static,
+    {
+        self.read_app(|cx| read(handle.read(cx), cx))
+    }
 
     /// Update a window for the given handle.
     #[track_caller]
     fn update_window<T, F>(&mut self, window: AnyWindowHandle, f: F) -> Result<T>
     where
-        F: FnOnce(AnyView, &mut Window, &mut App) -> T;
+        F: FnOnce(AnyView, &mut Window, &mut App) -> T,
+    {
+        self.update_app(|cx| cx.update_window_id(window.window_id(), f))
+    }
 
     /// Run `f` against the entity's *current* window — the most recently
     /// rendered window that referenced the entity. Returns `None` if the
@@ -445,7 +485,9 @@ pub trait AppContext {
         &mut self,
         entity_id: EntityId,
         f: impl FnOnce(&mut Window, &mut App) -> R,
-    ) -> Option<R>;
+    ) -> Option<R> {
+        self.update_app(|cx| cx.with_window(entity_id, f))
+    }
 
     /// Read a window off of the application context.
     fn read_window<T, R>(
@@ -454,17 +496,26 @@ pub trait AppContext {
         read: impl FnOnce(Entity<T>, &App) -> R,
     ) -> Result<R>
     where
-        T: 'static;
+        T: 'static,
+    {
+        self.read_app(|cx| Ok(read(cx.window_root(window)?, cx)))
+    }
 
     /// Spawn a future on a background thread
     fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>
     where
-        R: Send + 'static;
+        R: Send + 'static,
+    {
+        self.read_app(|cx| cx.background_executor().spawn(future))
+    }
 
     /// Read a global from this app context
     fn read_global<G, R>(&self, callback: impl FnOnce(&G, &App) -> R) -> R
     where
-        G: Global;
+        G: Global,
+    {
+        self.read_app(|cx| callback(cx.global(), cx))
+    }
 }
 
 /// Returned by [Context::reserve_entity] to later be passed to [Context::insert_entity].
@@ -478,49 +529,14 @@ impl<T: 'static> Reservation<T> {
     }
 }
 
-/// This trait is used for the different visual contexts in GPUI that
-/// require a window to be present.
-pub trait VisualContext: AppContext {
-    /// The result type for window operations.
-    type Result<T>;
-
-    /// Returns the handle of the window associated with this context.
-    fn window_handle(&self) -> AnyWindowHandle;
-
-    /// Update a view with the given callback
-    fn update_window_entity<T: 'static, R>(
-        &mut self,
-        entity: &Entity<T>,
-        update: impl FnOnce(&mut T, &mut Window, &mut Context<T>) -> R,
-    ) -> Self::Result<R>;
-
-    /// Create a new entity, with access to `Window`.
-    fn new_window_entity<T: 'static>(
-        &mut self,
-        build_entity: impl FnOnce(&mut Window, &mut Context<T>) -> T,
-    ) -> Self::Result<Entity<T>>;
-
-    /// Replace the root view of a window with a new view.
-    fn replace_root_view<V>(
-        &mut self,
-        build_view: impl FnOnce(&mut Window, &mut Context<V>) -> V,
-    ) -> Self::Result<Entity<V>>
-    where
-        V: 'static + Render;
-
-    /// Focus a entity in the window, if it implements the [`Focusable`] trait.
-    fn focus<V>(&mut self, entity: &Entity<V>) -> Self::Result<()>
-    where
-        V: Focusable;
-}
-
 /// A trait for tying together the types of a GPUI entity and the events it can
 /// emit.
 pub trait EventEmitter<E: Any>: 'static {}
 
-/// A helper trait for auto-implementing certain methods on contexts that
-/// can be used interchangeably.
-pub trait BorrowAppContext {
+/// Mutates globals while preserving the original context in the callback.
+/// Implemented for contexts with direct mutable access to [`App`]. Scoped
+/// contexts can use these methods inside [`AppContext::update_app`].
+pub trait GlobalContext {
     /// Set a global value on the context.
     fn set_global<T: Global>(&mut self, global: T);
     /// Updates the global state of the given type.
@@ -533,7 +549,10 @@ pub trait BorrowAppContext {
         G: Global + Default;
 }
 
-impl<C> BorrowAppContext for C
+#[deprecated(since = "0.4.0", note = "use `GlobalContext` instead")]
+pub use GlobalContext as BorrowAppContext;
+
+impl<C> GlobalContext for C
 where
     C: std::borrow::BorrowMut<App>,
 {

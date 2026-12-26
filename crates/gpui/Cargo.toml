@@ -31,6 +31,7 @@ image = [
 test-support = [
     "headless-renderer",
     "bench_metrics?/test-support",
+    "gpui_scheduler/test-support",
     "http_client/test-support",
     "wayland",
     "x11",
@@ -38,7 +39,6 @@ test-support = [
     "dep:env_logger",
     "dep:futures-concurrency",
     "dep:postage",
-    "dep:web-time",
 ]
 bench-support = ["headless-renderer", "profiler", "dep:criterion", "dep:bench_metrics"]
 # Preserve the published feature name while consumers migrate to `bench-support`.
@@ -68,7 +68,6 @@ path = "src/gpui.rs"
 [dependencies]
 accesskit.workspace = true
 anyhow.workspace = true
-async-task.workspace = true
 backtrace.workspace = true
 bitflags.workspace = true
 
@@ -129,7 +128,6 @@ spin.workspace = true
 tiny-skia-path = "0.12"
 url.workspace = true
 uuid = { workspace = true, features = ["v4"] }
-web-time = { workspace = true, optional = true }
 heapless.workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
@@ -181,7 +179,6 @@ backtrace.workspace = true
 env_logger.workspace = true
 futures-concurrency.workspace = true
 postage = { workspace = true, features = ["blocking"] }
-web-time.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
 gpui_util.workspace = true
 lyon_extra = "1.1.0"
@@ -191,6 +188,7 @@ gpui_scheduler = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 http_client = { workspace = true, features = ["test-support"] }
+libtest-mimic = "0.8.2"
 proptest.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
@@ -207,6 +205,11 @@ ignored = [
     "objc2",
     "objc2-metal",
 ]
+
+[[test]]
+name = "test_platform"
+path = "tests/test_platform/main.rs"
+harness = false
 
 [[example]]
 name = "native_view"

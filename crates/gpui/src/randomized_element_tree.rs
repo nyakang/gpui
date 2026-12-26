@@ -3333,7 +3333,7 @@ fn render_node_body(
             element.overflow_scroll().track_scroll(handle)
         })
         .when(control && node.id % 5 == 1, |element| {
-            // Only the deterministic test dispatcher can advance the tooltip
+            // Only the deterministic test scheduler can advance the tooltip
             // deadline at a fixed step. Don't race a real timer in Criterion.
             #[cfg(test)]
             let element = element.tooltip(|_, cx| cx.new(|_| ControlPreview).into());
@@ -3567,12 +3567,6 @@ mod tests {
     const ELEMENT_COUNT: usize = 64;
     const MUTATION_COUNT: usize = 32;
     const WINDOW_SIZE: Size<Pixels> = size(px(1200.0), px(900.0));
-
-    fn explicit_frames(cx: &mut TestAppContext) {
-        // Keep the deterministic dispatcher and test platform, but don't let
-        // flush_effects draw an intermediate frame before we can inspect it.
-        cx.update(|app| app.mode = crate::app::GpuiMode::Production);
-    }
 
     #[derive(Debug, PartialEq)]
     struct SceneSnapshot {
@@ -3984,8 +3978,7 @@ mod tests {
             match step {
                 1 => {
                     cx.run_until_parked();
-                    cx.dispatcher
-                        .advance_clock(std::time::Duration::from_millis(600));
+                    cx.advance_clock(std::time::Duration::from_millis(600));
                     cx.run_until_parked();
                     let hovered = draw_window(window, cx);
                     assert!(!hovered.frame.tooltips.is_empty());
@@ -4139,7 +4132,6 @@ mod tests {
         let mut reference = cx.new_app();
         let mut apps = [cx, &mut reference];
         let windows = apps.each_mut().map(|cx| {
-            explicit_frames(cx);
             let window = cx.open_window(WINDOW_SIZE, move |_, cx| {
                 RandomizedElementTree::new_with_config(config, cx)
             });
@@ -4157,13 +4149,11 @@ mod tests {
         let initial = [0, 1].map(|i| observe_frame(apps[i], windows[i].0, i == 1));
         assert_eq!(initial[0], initial[1], "initial frame for {config:?}");
         for step in 0..steps {
-            // Both apps share the deterministic dispatcher. Advance it once
+            // Both apps share the deterministic scheduler. Advance it once
             // after hover entry, before either window handles the next press.
             if config.paint == TreePaint::Controls && step == 2 {
                 apps[0].run_until_parked();
-                apps[0]
-                    .dispatcher
-                    .advance_clock(std::time::Duration::from_millis(600));
+                apps[0].advance_clock(std::time::Duration::from_millis(600));
                 apps[0].run_until_parked();
                 let [hovered, refreshed] =
                     [0, 1].map(|index| observe_frame(apps[index], windows[index].0, index == 1));
@@ -4339,7 +4329,10 @@ mod tests {
                         root.update(cx, |tree, cx| tree.apply_mutation(mutation, cx));
                     }
                     60..68 => root.update(cx, |tree, cx| tree.churn_element_ids(cx)),
-                    68..76 => cx.simulate_window_resize(*window, window_size),
+                    68..76 => cx
+                        .platform()
+                        .expect_window(*window)
+                        .simulate_resize(window_size),
                     76..82 => cx
                         .update_window(*window, |_, window, _| window.set_rem_size(rem_size))
                         .expect("window should remain open"),

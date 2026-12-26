@@ -16,9 +16,12 @@ window.show_character_palette();
 
 - macOS: activation policy, hiding applications, document metadata, simple
   fullscreen, the character palette and native window tabs.
-- Windows: jump lists, dock action dispatch and the window-control hit-test callback.
+- Windows: jump lists and dock action dispatch.
 - Linux and FreeBSD: decoration requests. Window mapping also requires GPUI's
   `x11` feature. Exclusive zones and client corner radii require `wayland`.
+
+`PlatformWindow::on_hit_test_window_control` is optional on all targets.
+Implement it if your backend needs to hit-test client-drawn window controls.
 
 Cargo features belong to the crate being compiled. If your application supports
 multiple Linux backends, forward its features to the corresponding GPUI features

@@ -353,7 +353,7 @@ mod tests {
             }
         });
         let view = window.root(cx).unwrap();
-        let test_window = cx.test_window(window.into());
+        let test_window = cx.platform().expect_window(window.into());
         let window = AnyWindowHandle::from(window);
         let draw = |cx: &mut TestAppContext| {
             cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
@@ -435,7 +435,7 @@ mod tests {
             accepts_text_input: true,
         });
         let view = window.root(cx).unwrap();
-        let mut test_window = cx.test_window(window.into());
+        let mut test_window = cx.platform().expect_window(window.into());
         let window = AnyWindowHandle::from(window);
         let first_focus = view.read_with(cx, |view, _| view.focus_handle.clone());
         cx.update_window(window, |_, window, cx| {
@@ -539,7 +539,7 @@ mod tests {
             });
         })
         .unwrap();
-        let mut platform = cx.test_window(window.into());
+        let mut platform = cx.platform().window(window.into()).unwrap();
         let mut handler = platform.take_input_handler().unwrap();
         handler.selected_text_range(false);
         handler.marked_text_range();

@@ -386,6 +386,7 @@ impl WebWindow {
                 |callbacks| &mut callbacks.request_frame,
                 |callback| {
                     callback(RequestFrameOptions {
+                        bypass_inactive_throttling: false,
                         require_presentation: true,
                         force_render: true,
                         signal_at: None,
@@ -459,6 +460,7 @@ impl WebWindowInner {
                 |callbacks| &mut callbacks.request_frame,
                 |callback| {
                     callback(RequestFrameOptions {
+                        bypass_inactive_throttling: false,
                         require_presentation: false,
                         force_render: false,
                         signal_at: None,

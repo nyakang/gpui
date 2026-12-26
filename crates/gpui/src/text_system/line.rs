@@ -1556,7 +1556,9 @@ mod tests {
     ) {
         let window = cx.add_window(move |_, _| UnderlineHandlerTestView(Rc::new(paint)));
         for scale in [1., 1.25, 1.5, 2., 3.] {
-            cx.simulate_window_scale_factor_change(window.into(), scale);
+            cx.platform()
+                .expect_window(window.into())
+                .simulate_scale_factor_change(scale);
             cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
                 .unwrap();
         }
@@ -1663,13 +1665,15 @@ mod tests {
     }
 
     fn test_glyph_scenes(cx: &TestAppContext, paint: impl Fn(&mut Window, &mut App) + 'static) {
-        let mut cx = TestAppContext::build_with_text_system(
-            cx.dispatcher.clone(),
-            None,
-            Arc::new(crate::text_system::font_resolution_tests::CountingTextSystem::new(1)),
-        );
+        let mut cx = cx
+            .new_app_builder()
+            .with_text_system(Arc::new(
+                crate::text_system::font_resolution_tests::CountingTextSystem::new(1),
+            ))
+            .build();
         test_underline_handler_at_scales(&mut cx, paint);
         cx.quit();
+        cx.run_until_parked();
     }
 
     fn decoration_columns(scene: &Scene) -> Vec<(i32, i32, ScaledPixels, Hsla, Option<bool>)> {
@@ -1843,6 +1847,37 @@ mod tests {
                         (expected.bounds, expected.color, expected.tile)
                     );
                 }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn test_glyphs_left_of_the_window_keep_their_subpixel_position(cx: &mut TestAppContext) {
+        test_glyph_scenes(cx, |window, _| {
+            let scale = window.scale_factor();
+            for quarter in 0..4 {
+                let device_x = quarter as f32 / 4. - 2.;
+                window.clear_painted_scene();
+                for x in [device_x, device_x + 10.] {
+                    window
+                        .paint_glyph(
+                            point(px(x / scale), px(14.)),
+                            FontId(1),
+                            GlyphId(1),
+                            px(16.),
+                            black(),
+                        )
+                        .unwrap();
+                }
+                let sprites = &window.flatten_painted_scene().monochrome_sprites;
+                assert_eq!(sprites.len(), 2);
+                let (left, right) = (&sprites[0], &sprites[1]);
+                assert_eq!(left.tile, right.tile, "device_x={device_x}");
+                assert_eq!(
+                    right.bounds.origin.x.0 - left.bounds.origin.x.0,
+                    10.,
+                    "device_x={device_x}"
+                );
             }
         });
     }

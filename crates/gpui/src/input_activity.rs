@@ -81,7 +81,7 @@ impl InputActivityTracker {
                 nonzero(delta.x, delta.y).then_some(Pointer)
             }
             PlatformInput::Scroll(event) if event.source == ScrollSource::Pointer => {
-                let delta = event.delta.pixel_delta(px(1.));
+                let delta = event.delta.pixel_delta(px(1.), crate::size(px(1.), px(1.)));
                 nonzero(f32::from(delta.x), f32::from(delta.y)).then_some(Gesture)
             }
             PlatformInput::Pinch(event) if event.phase != TouchPhase::Cancelled => {
@@ -183,7 +183,7 @@ mod tests {
         let sink = count.clone();
         let subscription =
             cx.update(|cx| cx.observe_input_activity(move |_| sink.set(sink.get() + 1)));
-        let (_, visual) = cx.add_window_view(|_, _| ConsumingView);
+        let (_, mut visual) = cx.add_window_view(|_, _| ConsumingView);
         visual.run_until_parked();
         visual.update(|window, cx| {
             window.dispatch_event(
@@ -224,15 +224,15 @@ mod tests {
         let sink = observed.clone();
         let _subscription =
             cx.update(|cx| cx.observe_input_activity(move |event| sink.set(Some(event.window_id))));
-        let (_, first) = cx.add_window_view(|_, _| EmptyView);
+        let (_, mut first) = cx.add_window_view(|_, _| EmptyView);
         let first_id = first.update(|window, cx| {
-            window.simulate_mouse_move(point(px(1.), px(1.)), cx);
+            window.dispatch_mouse_move(point(px(1.), px(1.)), cx);
             window.window_handle().window_id()
         });
         assert_eq!(observed.get(), Some(first_id));
-        let (_, second) = first.add_window_view(|_, _| EmptyView);
+        let (_, mut second) = first.add_window_view(|_, _| EmptyView);
         let second_id = second.update(|window, cx| {
-            window.simulate_mouse_move(point(px(1.), px(1.)), cx);
+            window.dispatch_mouse_move(point(px(1.), px(1.)), cx);
             window.window_handle().window_id()
         });
         assert_ne!(first_id, second_id);

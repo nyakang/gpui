@@ -239,3 +239,9 @@ Windows startup, RDP and S0 DWM power measurements remain outstanding.
 Add `accepts_ime_composition` as a separate input capability. Masked fields keep ordinary text, paste and submit behavior while refusing IME composition. Windows cancels an in-flight composition before detaching the context. Wayland, X11 and macOS apply the same policy, with X11 evaluating the focused handler for each key event so focus transitions do not leave the connection-wide XIM gate stale.
 
 Validated on Linux x86_64 with `CARGO_NET_GIT_FETCH_WITH_CLI=true cargo check --locked -p gpui -p gpui_platform -p gpui_platform_linux -p gpui_renderer_wgpu`. Native Windows, macOS and IME behavior still require platform smoke tests.
+
+## Upstream synchronization (2026-12-26)
+
+Merged `zed-industries/gpui@9b5c8f97` into the `nyaterm` series while retaining the synchronous window, clipboard, IME, hit-test, renderer and test-harness adaptations used by NyaTerm. The original tip is retained at `backup/nyaterm-sync-20261226-61e7a86097de`.
+
+Linux x86_64, Rust 1.100.1: `cargo test --lib -p gpui -p gpui_platform_linux -p gpui_renderer_wgpu -p gpui_scheduler --features gpui/test-support,gpui_platform_linux/test-support` passed with 1029, 102, 59 and 70 tests. Windows, macOS and Wayland native runtime checks remain CI-only.
