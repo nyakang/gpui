@@ -85,6 +85,7 @@ use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     cmp,
+    collections::VecDeque,
     fmt::{Debug, Display},
     hash::{Hash, Hasher},
     marker::PhantomData,
@@ -116,6 +117,10 @@ use crate::util::{
 
 /// Default window size used when no explicit size is provided.
 pub const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1536.), px(1095.));
+
+/// Upper bound on input kept while the app is borrowed. A borrow that outlasts
+/// a burst of events must not grow this unbounded.
+const MAX_DEFERRED_INPUT_EVENTS: usize = 256;
 
 impl Rems {
     /// Convert from pixels to Rem
@@ -1853,6 +1858,12 @@ impl Window {
         profiler::journal::record_window_visibility(handle.window_id(), visibility);
         let hovered = Rc::new(Cell::new(platform_window.is_hovered()));
         let needs_present = Rc::new(Cell::new(false));
+        // Set when the platform reports a bounds change while the app is
+        // borrowed; the frame request below delivers it once the borrow ends.
+        let deferred_bounds_changed = Rc::new(Cell::new(false));
+        // Platform input reported while the app was borrowed, kept in order and
+        // dispatched by the frame request that ends the borrow.
+        let deferred_inputs: Rc<RefCell<VecDeque<PlatformInput>>> = Default::default();
         let scene_animation_interval = Rc::new(Cell::new(None::<Duration>));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::new(
@@ -2020,6 +2031,8 @@ impl Window {
             let invalidator = invalidator.clone();
             let active = active.clone();
             let needs_present = needs_present.clone();
+            let deferred_bounds_changed = deferred_bounds_changed.clone();
+            let deferred_inputs = deferred_inputs.clone();
             let scene_animation_interval = scene_animation_interval.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let input_rate_tracker = input_rate_tracker.clone();
@@ -2062,11 +2075,62 @@ impl Window {
                     profiler::journal::record_reentrant_frame_skipped(window_id, clock.now());
                     return;
                 }
+                // The same applies one step earlier: a platform can dispatch
+                // this request while `App` is mutably borrowed somewhere else on
+                // this thread (the startup path holds it across the whole
+                // construction, and COM calls on a window's STA thread pump
+                // messages). Every read below would fail to borrow, so keep the
+                // demand and let the platform ask again once the borrow is gone.
+                if crate::app_borrow_active() {
+                    log::debug!("deferring frame request while the app is borrowed");
+                    deferred_force_render |= request_frame_options.force_render;
+                    if request_frame_options.require_presentation {
+                        needs_present.set(true);
+                    }
+                    invalidator.wake_platform();
+                    #[cfg(feature = "profiler")]
+                    profiler::journal::record_reentrant_frame_skipped(window_id, clock.now());
+                    return;
+                }
                 // Take the deferred flag first: `||` short-circuits, and leaving
                 // the flag set when this request already forces a render would
                 // force a second, redundant render on the next frame.
                 let force_render =
                     mem::take(&mut deferred_force_render) || request_frame_options.force_render;
+
+                // Input reported while the app was borrowed is delivered first, so
+                // hover and focus track the pointer before this frame is built.
+                let pending_inputs = mem::take(&mut *deferred_inputs.borrow_mut());
+                let deferred_input_dispatched = !pending_inputs.is_empty();
+                if deferred_input_dispatched {
+                    handle
+                        .update(&mut cx, |_, window, cx| {
+                            for event in pending_inputs {
+                                window.dispatch_event(event, cx);
+                            }
+                        })
+                        .with_context(|| {
+                            format!(
+                                "dispatching deferred input for window {:?}",
+                                handle.window_id()
+                            )
+                        })
+                        .log_err();
+                }
+
+                // A bounds change reported while the app was borrowed is applied
+                // here, on the first frame requested after the borrow ended.
+                if deferred_bounds_changed.replace(false) {
+                    handle
+                        .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
+                        .with_context(|| {
+                            format!(
+                                "applying deferred bounds change for window {:?}",
+                                handle.window_id()
+                            )
+                        })
+                        .log_err();
+                }
 
                 let power_state = handle
                     .update(&mut cx, |_, _, cx| (cx.thermal_state(), cx.power_mode()))
@@ -2088,7 +2152,8 @@ impl Window {
                     || has_next_frame_callbacks
                     || request_frame_options.require_presentation
                     || needs_present.get()
-                    || high_rate_input;
+                    || high_rate_input
+                    || deferred_input_dispatched;
                 let has_frame_demand =
                     has_demand_besides_animation || scene_animation_interval.get().is_some();
 
@@ -2299,7 +2364,16 @@ impl Window {
         }));
         platform_window.on_resize(Box::new({
             let mut cx = cx.to_async();
+            let invalidator = invalidator.clone();
+            let deferred_bounds_changed = deferred_bounds_changed.clone();
             move |_, _| {
+                // Native resizes can be reported while the app is borrowed; take
+                // the change on the next frame instead of dropping it.
+                if crate::app_borrow_active() {
+                    deferred_bounds_changed.set(true);
+                    invalidator.wake_platform();
+                    return;
+                }
                 handle
                     .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
                     .with_context(|| format!("handling resize for window {:?}", handle.window_id()))
@@ -2308,7 +2382,14 @@ impl Window {
         }));
         platform_window.on_moved(Box::new({
             let mut cx = cx.to_async();
+            let invalidator = invalidator.clone();
+            let deferred_bounds_changed = deferred_bounds_changed.clone();
             move || {
+                if crate::app_borrow_active() {
+                    deferred_bounds_changed.set(true);
+                    invalidator.wake_platform();
+                    return;
+                }
                 handle
                     .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
                     .with_context(|| format!("handling move for window {:?}", handle.window_id()))
@@ -2423,7 +2504,24 @@ impl Window {
         }));
         platform_window.on_input({
             let mut cx = cx.to_async();
+            let invalidator = invalidator.clone();
+            let deferred_inputs = deferred_inputs.clone();
             Box::new(move |event| {
+                // A native child, or the window procedure during a synchronous
+                // pump, can report input while the app is borrowed. Queue it for
+                // the next frame instead of losing the event: hover, focus and
+                // pointer state all depend on seeing every move.
+                if crate::app_borrow_active() {
+                    let mut queue = deferred_inputs.borrow_mut();
+                    if queue.len() < MAX_DEFERRED_INPUT_EVENTS {
+                        queue.push_back(event);
+                    } else {
+                        log::warn!("deferred input queue is full, dropping an input event");
+                    }
+                    drop(queue);
+                    invalidator.wake_platform();
+                    return DispatchEventResult::default();
+                }
                 handle
                     .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
                     .with_context(|| {

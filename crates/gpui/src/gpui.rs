@@ -152,7 +152,7 @@ pub use app::{
     AnyDrag, AnyEntity, AnyTooltip, AnyWeakEntity, App, AppAccessError, Application,
     ApplicationHandle, AsyncApp, AsyncWindowContext, Context, CursorHideMode, Entity, EntityId,
     ExternalDragPayloadSource, GpuiBorrow, InputPreference, KeystrokeEvent, QuitMode,
-    SHUTDOWN_TIMEOUT, WeakEntity,
+    SHUTDOWN_TIMEOUT, WeakEntity, app_borrow_active,
 };
 #[cfg(feature = "bench-support")]
 pub use app::{BenchAppContext, BenchPlatform, BenchReport, BenchWindowContext, bench_platform};

@@ -7,6 +7,7 @@ mod registry;
 
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     num::{NonZeroIsize, NonZeroU32},
     path::PathBuf,
     rc::{Rc, Weak},
@@ -42,7 +43,9 @@ use crate::display::{
 };
 use crate::graphics::{GraphicsRenderer, WindowGraphics};
 use crate::keyboard::{current_capslock, current_modifiers};
-use crate::messages::{WM_GPUI_SHOW_WINDOW_MENU, WM_GPUI_START_WINDOW_DRAG};
+use crate::messages::{
+    WM_GPUI_REPLAY_DEFERRED, WM_GPUI_SHOW_WINDOW_MENU, WM_GPUI_START_WINDOW_DRAG,
+};
 use crate::platform::WindowsPlatformInner;
 use crate::system_settings::WindowsSystemSettings;
 use crate::util::{
@@ -211,6 +214,27 @@ struct WindowsWindowState {
     hwnd: HWND,
     a11y: A11yState,
     mouse_position: Cell<Point<Pixels>>,
+
+    /// Window messages received while this thread held an `App` borrow, in the
+    /// order they arrived. Their handlers need the app, so they are replayed
+    /// once the borrow is released instead of being dropped.
+    deferred_messages: RefCell<VecDeque<DeferredMessage>>,
+    /// Set when the geometry, DPI or placement changed while `App` was
+    /// borrowed. The resize callback reads the native state at delivery, so one
+    /// flag covers move, resize and DPI changes.
+    deferred_bounds_changed: Cell<bool>,
+    /// Whether a `WM_GPUI_REPLAY_DEFERRED` message is already in flight.
+    deferred_replay_posted: Cell<bool>,
+    /// Set when deferred messages had to be dropped because the queue was full.
+    deferred_overflow: Cell<bool>,
+}
+
+/// A window message whose handler borrows `App`, kept for replay.
+#[derive(Clone, Copy)]
+pub(crate) struct DeferredMessage {
+    pub(crate) message: u32,
+    pub(crate) wparam: WPARAM,
+    pub(crate) lparam: LPARAM,
 }
 
 pub(crate) enum Activation {
@@ -305,6 +329,10 @@ impl WindowsWindowState {
             pointer_capture: PointerCaptureState::new(pointer_capture_generation),
             native_overlay: RefCell::new(None),
             native_overlay_failures: Cell::new(0),
+            deferred_messages: RefCell::new(VecDeque::new()),
+            deferred_bounds_changed: Cell::new(false),
+            deferred_replay_posted: Cell::new(false),
+            deferred_overflow: Cell::new(false),
         })
     }
 
@@ -578,6 +606,53 @@ impl WindowsWindowInner {
     pub(crate) fn request_vsync_frame(&self) {
         if !self.state.frame_requested.swap(true, Ordering::AcqRel) {
             self.wake_vsync_if_shown();
+        }
+    }
+
+    /// Keeps a message whose handler needs `App` for replay after the current
+    /// borrow is released, preserving its arrival order.
+    pub(crate) fn defer_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) {
+        if self.destroyed.get() {
+            return;
+        }
+        /// A borrow can outlast a flood of events; keep the window responsive by
+        /// bounding the backlog rather than growing without limit.
+        const MAX_DEFERRED_MESSAGES: usize = 256;
+        let mut deferred = self.state.deferred_messages.borrow_mut();
+        if deferred.len() >= MAX_DEFERRED_MESSAGES {
+            if !self.state.deferred_overflow.replace(true) {
+                log::warn!("deferred window messages overflowed, dropping newer events");
+            }
+            return;
+        }
+        deferred.push_back(DeferredMessage {
+            message,
+            wparam,
+            lparam,
+        });
+        drop(deferred);
+        self.schedule_deferred_replay();
+    }
+
+    /// Posts the replay unless one is already queued. The replay is an ordinary
+    /// posted message, so it is only dispatched once the current borrow's
+    /// synchronous stack has unwound.
+    pub(super) fn schedule_deferred_replay(&self) {
+        if self.destroyed.get() || self.state.deferred_replay_posted.replace(true) {
+            return;
+        }
+        // SAFETY: The HWND is live on this thread and the message carries no pointers.
+        let posted = unsafe {
+            PostMessageW(
+                Some(self.hwnd),
+                WM_GPUI_REPLAY_DEFERRED,
+                WPARAM(self.resources.validation_number),
+                LPARAM(0),
+            )
+        };
+        if let Err(error) = posted {
+            self.state.deferred_replay_posted.set(false);
+            log::error!("unable to post deferred window message replay: {error}");
         }
     }
 
