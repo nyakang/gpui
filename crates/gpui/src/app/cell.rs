@@ -9,6 +9,40 @@ use std::{
 
 use super::AppResources;
 
+thread_local! {
+    /// Number of live `App` borrows held by this thread's stack. Platforms read
+    /// it to tell a re-entrant native callback apart from an ordinary one: while
+    /// the count is non-zero, a callback that needs the app must not run now.
+    static APP_BORROW_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether the calling thread currently holds an `App` borrow.
+///
+/// Native platforms use this before invoking a callback that needs `&mut App`.
+/// Windows can dispatch window messages synchronously from inside an app update
+/// (window creation, `ShowWindow`, COM calls on the window's STA thread), and
+/// such a callback would fail to borrow the app again. Those callbacks must be
+/// deferred and replayed once the borrow is released instead of being dropped.
+pub fn app_borrow_active() -> bool {
+    APP_BORROW_DEPTH.with(|depth| depth.get() > 0)
+}
+
+/// Decrements [`APP_BORROW_DEPTH`] when the borrow ends, including on panic.
+struct AppBorrowGuard(());
+
+impl AppBorrowGuard {
+    fn new() -> Self {
+        APP_BORROW_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
+        Self(())
+    }
+}
+
+impl Drop for AppBorrowGuard {
+    fn drop(&mut self) {
+        APP_BORROW_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
 /// External access to the application. Only shutdown manages its own effects.
 pub(crate) struct AppCell {
     app: RefCell<App>,
@@ -92,6 +126,7 @@ impl AppCell {
         if starts_borrow_group {
             self.borrow_origin.set(Some(attempted));
         }
+        let _depth = AppBorrowGuard::new();
         let _trace = trace_borrow();
         Ok(read(&app))
     }
@@ -138,6 +173,7 @@ impl AppCell {
                 origin: self.borrow_origin.get(),
             })?;
         self.borrow_origin.set(Some(attempted));
+        let _depth = AppBorrowGuard::new();
         let _trace = trace_borrow();
         Ok(f(&mut app))
     }
@@ -157,4 +193,33 @@ fn trace_borrow() -> Option<impl Drop> {
     Some(DropGuard::new(thread_id, |thread_id| {
         eprintln!("dropped borrow from {thread_id:?}");
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn borrow_depth_follows_nested_borrows() {
+        assert!(!app_borrow_active());
+        let outer = AppBorrowGuard::new();
+        assert!(app_borrow_active());
+        {
+            let _inner = AppBorrowGuard::new();
+            assert!(app_borrow_active());
+        }
+        assert!(app_borrow_active());
+        drop(outer);
+        assert!(!app_borrow_active());
+    }
+
+    #[test]
+    fn borrow_depth_is_released_when_the_borrow_panics() {
+        let result = std::panic::catch_unwind(|| {
+            let _guard = AppBorrowGuard::new();
+            panic!("borrow panicked");
+        });
+        assert!(result.is_err());
+        assert!(!app_borrow_active());
+    }
 }

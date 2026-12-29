@@ -22,7 +22,7 @@ pub use async_context::*;
 pub use bench_context::{
     BenchAppContext, BenchPlatform, BenchReport, BenchWindowContext, bench_platform,
 };
-pub use cell::AppAccessError;
+pub use cell::{AppAccessError, app_borrow_active};
 pub(crate) use cell::AppCell;
 pub use context::*;
 pub use drag::{AnyDrag, ExternalDragPayloadSource};

@@ -28,7 +28,7 @@ use crate::keyboard::{
 use crate::messages::WM_GPUI_GPU_DEVICE_LOST;
 use crate::messages::{
     WM_GPUI_FORCE_UPDATE_WINDOW, WM_GPUI_KEYBOARD_LAYOUT_CHANGED, WM_GPUI_PRESENTABILITY_CHANGED,
-    WM_GPUI_SHOW_WINDOW_MENU, WM_GPUI_START_WINDOW_DRAG,
+    WM_GPUI_REPLAY_DEFERRED, WM_GPUI_SHOW_WINDOW_MENU, WM_GPUI_START_WINDOW_DRAG,
 };
 use crate::system_settings::WheelScrollAmount;
 use crate::util::{HiLoWord, logical_point};
@@ -189,8 +189,228 @@ fn dispatch_input_to_window(window: &Rc<WindowsWindowInner>, input: PlatformInpu
     Some(handled)
 }
 
+/// Messages whose handler dispatches through `App` without carrying state that
+/// a later replay would invalidate. They can wait for the borrow to end.
+///
+/// `WM_INPUT` is deliberately absent: `DefWindowProc` frees the buffer when the
+/// message is consumed, so a replayed copy would dangle, and the relative motion
+/// it carries is stale by then anyway.
+fn is_deferrable_message(message: u32) -> bool {
+    matches!(
+        message,
+        WM_ACTIVATE
+            | WM_MOUSEMOVE
+            | WM_NCMOUSEMOVE
+            | WM_MOUSELEAVE
+            | WM_NCMOUSELEAVE
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_RBUTTONDOWN
+            | WM_RBUTTONUP
+            | WM_MBUTTONDOWN
+            | WM_MBUTTONUP
+            | WM_XBUTTONDOWN
+            | WM_XBUTTONUP
+            | WM_NCLBUTTONDOWN
+            | WM_NCLBUTTONUP
+            | WM_NCLBUTTONDBLCLK
+            | WM_NCRBUTTONDOWN
+            | WM_NCRBUTTONUP
+            | WM_NCMBUTTONDOWN
+            | WM_NCMBUTTONUP
+            | WM_MOUSEWHEEL
+            | WM_MOUSEHWHEEL
+            | WM_KEYUP
+            | WM_SYSKEYUP
+            | WM_CHAR
+            | WM_SYSCHAR
+            | WM_PASTE
+            | WM_IME_COMPOSITION
+            | WM_CLOSE
+            | crate::native_overlay::WM_NATIVE_CHILD_MOUSE_DOWN
+            | WM_GPUI_POINTER_CANCELLED
+            | WM_GPUI_NATIVE_DRAG_ENDED
+    )
+}
+
 impl WindowsWindowInner {
+    /// Whether `defer_while_app_borrowed` handles this message. The messages
+    /// below are the ones whose handlers borrow `App`, plus the paint and timer
+    /// messages that drive frames.
+    fn defers_message(message: u32) -> bool {
+        matches!(
+            message,
+            WM_PAINT
+                | WM_SHOWWINDOW
+                | WM_GPUI_FORCE_UPDATE_WINDOW
+                | WM_MOVE
+                | WM_SIZE
+                | WM_DPICHANGED
+                | WM_TIMER
+        ) || is_deferrable_message(message)
+    }
+
     pub(super) fn handle_msg(
+        self: &Rc<Self>,
+        handle: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<isize> {
+        if let Some(deferred) = self.defer_while_app_borrowed(handle, msg, wparam, lparam) {
+            return deferred;
+        }
+        self.handle_msg_without_deferring(handle, msg, wparam, lparam)
+    }
+
+    /// Native messages can reach this window while `App` is borrowed on this
+    /// thread: window creation, `ShowWindow` and the COM calls a window makes on
+    /// its STA thread all dispatch messages synchronously, and the startup path
+    /// holds the app across the whole construction. Every handler below that
+    /// touches the app would then fail to borrow it again, and dropping the work
+    /// leaves the window unable to paint or accept input.
+    ///
+    /// So keep the message instead: native state is updated here, and whatever
+    /// needs the app is posted back for replay once the borrow is released.
+    ///
+    /// Returns `Some(result)` when the message was deferred, where `result` is
+    /// what the window procedure should return.
+    fn defer_while_app_borrowed(
+        self: &Rc<Self>,
+        handle: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<Option<isize>> {
+        if !gpui::app_borrow_active() || self.destroyed.get() || !Self::defers_message(msg) {
+            return None;
+        }
+        match msg {
+            WM_PAINT => {
+                // A frame is the only thing a paint carries. Validate the region
+                // so a nested pump can't redeliver it in a loop, and ask the vsync
+                // worker for a frame: it invalidates the window once the app is
+                // free, which lands back here through `WM_PAINT`.
+                // SAFETY: The HWND is live on this thread.
+                unsafe { ValidateRect(Some(handle), None) }.ok().log_err();
+                self.request_vsync_frame();
+                Some(Some(0))
+            }
+            WM_SHOWWINDOW => {
+                self.report_visibility();
+                if wparam.0 == 1 {
+                    self.request_vsync_frame();
+                }
+                // Keep DefWindowProc's own handling of the visibility change.
+                Some(None)
+            }
+            WM_GPUI_FORCE_UPDATE_WINDOW => {
+                if wparam.0 != self.resources.validation_number {
+                    return None;
+                }
+                self.state.force_render_pending.set(true);
+                self.request_vsync_frame();
+                Some(Some(0))
+            }
+            WM_MOVE => {
+                self.sync_move_state(handle);
+                self.defer_bounds_changed();
+                Some(Some(0))
+            }
+            WM_SIZE => {
+                // Minimizing only stashes the frame request; nothing to deliver.
+                if self.sync_size_state(wparam) {
+                    self.defer_bounds_changed();
+                }
+                Some(Some(0))
+            }
+            WM_DPICHANGED => {
+                if self.sync_dpi_state(handle, wparam, lparam) {
+                    self.defer_bounds_changed();
+                }
+                Some(Some(0))
+            }
+            // The size/move loop timer exists to keep frames coming during a
+            // native resize. The next tick is 15ms away and will be dispatched
+            // outside the borrow, so there is nothing worth queueing here.
+            WM_TIMER => Some(None),
+            _ if is_deferrable_message(msg) => {
+                self.defer_message(msg, wparam, lparam);
+                Some(Some(0))
+            }
+            _ => None,
+        }
+    }
+
+    /// Records that the resize/move callbacks owe the app a bounds change. The
+    /// callback reads the native state when it is delivered, so one flag covers
+    /// moves, resizes and DPI changes that arrive while the app is borrowed.
+    fn defer_bounds_changed(&self) {
+        self.state.deferred_bounds_changed.set(true);
+        self.schedule_deferred_replay();
+    }
+
+    /// Delivers everything that was kept while the app was borrowed.
+    fn replay_deferred_messages(self: &Rc<Self>, handle: HWND) {
+        self.state.deferred_replay_posted.set(false);
+        if gpui::app_borrow_active() || self.destroyed.get() {
+            // The pump can run again before the outer borrow unwinds.
+            self.schedule_deferred_replay();
+            return;
+        }
+
+        if self.state.deferred_overflow.replace(false) {
+            log::warn!("deferred window messages overflowed, events were dropped");
+        }
+
+        if self.state.deferred_bounds_changed.replace(false) {
+            self.notify_resized();
+        }
+
+        loop {
+            let Some(deferred) = self.state.deferred_messages.borrow_mut().pop_front() else {
+                break;
+            };
+            // Key downs never reach the window procedure: the platform consumes
+            // them in `translate_accelerator` before dispatching. Deferred ones
+            // have to be delivered the same way.
+            if matches!(deferred.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                self.handle_keydown_msg(deferred.wparam, deferred.lparam);
+            } else {
+                match self.handle_msg_without_deferring(
+                    handle,
+                    deferred.message,
+                    deferred.wparam,
+                    deferred.lparam,
+                ) {
+                    Some(_) => {}
+                    None => {
+                        // SAFETY: The HWND is live on this thread and the message
+                        // is the one Windows delivered to it.
+                        unsafe {
+                            DefWindowProcW(
+                                handle,
+                                deferred.message,
+                                deferred.wparam,
+                                deferred.lparam,
+                            )
+                        };
+                    }
+                }
+            }
+            if self.destroyed.get() || gpui::app_borrow_active() {
+                break;
+            }
+        }
+
+        if !self.destroyed.get()
+            && (!self.state.deferred_messages.borrow().is_empty() || gpui::app_borrow_active())
+        {
+            self.schedule_deferred_replay();
+        }
+    }
+
+    fn handle_msg_without_deferring(
         self: &Rc<Self>,
         handle: HWND,
         msg: u32,
@@ -306,6 +526,12 @@ impl WindowsWindowInner {
             }
 
             WM_PAINT => self.handle_paint_msg(handle),
+            WM_GPUI_REPLAY_DEFERRED => {
+                if wparam.0 == self.resources.validation_number {
+                    self.replay_deferred_messages(handle);
+                }
+                Some(0)
+            }
             WM_CLOSE => self.handle_close_msg(),
             WM_DESTROY => self.handle_destroy_msg(),
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
@@ -391,17 +617,24 @@ impl WindowsWindowInner {
     }
 
     fn handle_move_msg(self: &Rc<Self>, handle: HWND) -> Option<isize> {
+        self.sync_move_state(handle);
+        self.state.notify_moved();
+        Some(0)
+    }
+
+    /// Native half of `WM_MOVE`: geometry and the display. The app callback is
+    /// split out so it can be delivered later if the app is borrowed.
+    fn sync_move_state(self: &Rc<Self>, handle: HWND) {
         self.state.sync_geometry();
         // WM_MOVE can precede WM_SIZE, so the previous client size can't locate the new window.
         // SAFETY: This is the live HWND receiving WM_MOVE.
         let monitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONULL) };
         if !monitor.is_invalid() && self.state.display.get().handle != monitor {
-            self.set_display(WindowsDisplay::new(
-                WindowsDisplay::display_id_for_monitor(monitor),
-            )?);
+            let display = WindowsDisplay::new(WindowsDisplay::display_id_for_monitor(monitor));
+            if let Some(display) = display {
+                self.set_display(display);
+            }
         }
-        self.state.notify_moved();
-        Some(0)
     }
 
     fn handle_get_min_max_info_msg(&self, lparam: LPARAM) -> Option<isize> {
@@ -420,6 +653,16 @@ impl WindowsWindowInner {
     }
 
     fn handle_size_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {
+        if self.sync_size_state(wparam) {
+            self.notify_resized();
+        }
+        Some(0)
+    }
+
+    /// Native half of `WM_SIZE`: visibility, the minimized bookkeeping and the
+    /// renderer. Returns whether the resize callback should observe the new
+    /// client size, so it can be delivered after a borrow is released.
+    fn sync_size_state(self: &Rc<Self>, wparam: WPARAM) -> bool {
         // Minimizing and restoring both arrive as `WM_SIZE`; the deferred report
         // reads `IsIconic` at delivery, so one call covers both directions.
         self.report_visibility();
@@ -430,7 +673,7 @@ impl WindowsWindowInner {
             self.state
                 .restore_from_minimized
                 .set(self.state.callbacks.request_frame.take());
-            return Some(0);
+            return false;
         }
 
         let restore = self.state.restore_from_minimized.take();
@@ -442,17 +685,21 @@ impl WindowsWindowInner {
                 .set(Some(restore_from_minimized));
         }
 
-        self.handle_size_change(should_resize_renderer);
-        Some(0)
+        self.apply_size_change(should_resize_renderer)
     }
 
-    fn handle_size_change(&self, should_resize_renderer: bool) {
+    /// Syncs the geometry and the renderer to the current native size.
+    fn apply_size_change(&self, should_resize_renderer: bool) -> bool {
         let Some(device_size) = self.state.sync_geometry() else {
-            return;
+            return false;
         };
         if should_resize_renderer {
             self.state.renderer.borrow_mut().resize(device_size);
         }
+        true
+    }
+
+    fn notify_resized(&self) {
         if let Some(mut callback) = self.state.callbacks.resize.take() {
             callback(self.state.content_size(), self.state.scale_factor.get());
             self.state.callbacks.resize.set(Some(callback));
@@ -1260,7 +1507,12 @@ impl WindowsWindowInner {
             this.state.last_reported_modifiers.set(None);
             this.state.last_reported_capslock.set(None);
 
-            if let Some(mut func) = this.state.callbacks.input.take() {
+            // Modifiers are recomputed from the keyboard state for every event,
+            // so a hint delivered while the app is borrowed can be skipped: the
+            // next input carries the same, fresher state.
+            if !gpui::app_borrow_active()
+                && let Some(mut func) = this.state.callbacks.input.take()
+            {
                 let input = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
                     modifiers: current_modifiers(),
                     capslock: current_capslock(),
@@ -1331,6 +1583,15 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
+        if self.sync_dpi_state(handle, wparam, lparam) {
+            self.notify_resized();
+        }
+        Some(0)
+    }
+
+    /// Native half of `WM_DPICHANGED`: rescale, re-place and resize. Returns
+    /// whether the resize callback should observe the new metrics.
+    fn sync_dpi_state(self: &Rc<Self>, handle: HWND, wparam: WPARAM, lparam: LPARAM) -> bool {
         self.state.window_theme.take();
         let new_dpi = wparam.loword() as f32;
 
@@ -1365,10 +1626,10 @@ impl WindowsWindowInner {
         // `WM_SIZE` and `WM_MOVE` only arrive if the client area's device-pixel
         // size or origin changed, but both logical values change with the scale
         // either way.
-        self.handle_size_change(true);
+        let resized = self.apply_size_change(true);
         self.reconcile_display(handle);
 
-        Some(0)
+        resized
     }
 
     pub(super) fn reconcile_display(self: &Rc<Self>, handle: HWND) {
@@ -2524,6 +2785,62 @@ mod pointer_capture_tests {
                 .queue_cancel(PointerCancelReason::CaptureLost)
                 .is_some()
         );
+    }
+}
+
+#[cfg(test)]
+mod deferred_message_tests {
+    use super::WindowsWindowInner;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_ACTIVATE, WM_CREATE, WM_DPICHANGED, WM_GETMINMAXINFO, WM_GETOBJECT, WM_INPUT,
+        WM_MOUSEMOVE, WM_MOVE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT,
+        WM_SIZE,
+    };
+
+    #[test]
+    fn messages_that_failed_during_startup_are_deferred() {
+        // gpui#1630: these were dispatched while the startup path held `App`,
+        // and every handler dropped its work.
+        for message in [
+            WM_PAINT,
+            WM_MOVE,
+            WM_SIZE,
+            WM_DPICHANGED,
+            WM_MOUSEMOVE,
+            WM_ACTIVATE,
+        ] {
+            assert!(
+                WindowsWindowInner::defers_message(message),
+                "{message:#x} must wait for the borrow to end"
+            );
+        }
+    }
+
+    #[test]
+    fn messages_that_must_stay_synchronous_are_not_deferred() {
+        // Window creation and hit testing have to answer the system immediately,
+        // and none of them borrow `App`.
+        for message in [
+            WM_NCCREATE,
+            WM_CREATE,
+            WM_NCDESTROY,
+            WM_GETMINMAXINFO,
+            WM_NCHITTEST,
+            WM_NCCALCSIZE,
+            WM_GETOBJECT,
+        ] {
+            assert!(
+                !WindowsWindowInner::defers_message(message),
+                "{message:#x} must be handled synchronously"
+            );
+        }
+    }
+
+    #[test]
+    fn raw_input_is_not_deferred() {
+        // `DefWindowProc` frees the buffer when the message is consumed, so a
+        // replayed copy would dangle.
+        assert!(!WindowsWindowInner::defers_message(WM_INPUT));
     }
 }
 

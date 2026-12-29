@@ -1392,9 +1392,17 @@ impl WindowsPlatformInner {
             return false;
         }
 
-        self.windows
-            .get(msg.hwnd)
-            .is_some_and(|window| window.handle_keydown_msg(msg.wParam, msg.lParam) == Some(0))
+        let Some(window) = self.windows.get(msg.hwnd) else {
+            return false;
+        };
+        // A key press can reach this window while the app is borrowed on this
+        // thread; the window procedure defers the rest of its messages in that
+        // case, and a dropped key would otherwise never be seen again.
+        if gpui::app_borrow_active() {
+            window.defer_message(msg.message, msg.wParam, msg.lParam);
+            return false;
+        }
+        window.handle_keydown_msg(msg.wParam, msg.lParam) == Some(0)
     }
 
     /// Calls `project` to project to the corresponding callback field, removes it from callbacks, calls `f` with the callback and then puts the callback back.
